@@ -1,0 +1,33 @@
+import React from "react";
+
+export default function Toolbar() {
+  const symbols = [
+    { type: "entity", name: "Entity" },
+    { type: "relation", name: "Relation" },
+    { type: "attribute", name: "Attribute" },
+  ];
+
+  return (
+    <div style={{ display: "flex", padding: "10px", borderBottom: "1px solid #ccc" }}>
+      {symbols.map((symbol, index) => (
+        <div
+          key={index}
+          draggable
+          onDragStart={(e) => {
+            e.dataTransfer.setData("symbol", JSON.stringify(symbol));
+          }}
+          style={{
+            padding: "10px",
+            marginRight: "10px",
+            border: "1px solid black",
+            cursor: "grab",
+            backgroundColor: "#fff",
+            textAlign: "center",
+          }}
+        >
+          {symbol.name}
+        </div>
+      ))}
+    </div>
+  );
+}
