@@ -46,6 +46,7 @@ def get_entities():
 
 @app.post("/entities")
 def create_entity(entity: Entity):
+    print(f"--- [LOG] Creating Entity: {entity.name} at ({entity.x}, {entity.y}) ---")
     response = supabase.table("entities").insert({
         "name": entity.name,
         "x": entity.x,
@@ -53,11 +54,13 @@ def create_entity(entity: Entity):
     }).execute()
     if not response.data:
         raise HTTPException(status_code=500, detail="Failed to insert entity")
+    print(f"--- [LOG] Entity Created in DB: ID={response.data[0]['id']} ---")
     return response.data[0]
 
 
 @app.put("/entities/{entity_id}")
 def update_entity(entity_id: str, entity: Entity):
+    # print(f"Updating entity {entity_id}...") # Less interesting for the user
     response = supabase.table("entities").update({
         "name": entity.name,
         "x": entity.x,
@@ -70,6 +73,7 @@ def update_entity(entity_id: str, entity: Entity):
 
 @app.delete("/entities")
 def delete_all_entities():
+    print("--- [LOG] Deleting ALL entities and attributes ---")
     # בחרי את כל ה-ids
     entities = supabase.table("entities").select("id").execute().data
     if not entities:
@@ -80,3 +84,61 @@ def delete_all_entities():
         supabase.table("entities").delete().eq("id", e["id"]).execute()
 
     return {"message": f"Deleted {len(entities)} entities."}
+
+
+# ====================
+# Attributes
+# ====================
+class Attribute(BaseModel):
+    id: str | None = None
+    entity_id: str
+    name: str
+    is_key: bool = False
+    x: float
+    y: float
+
+
+@app.get("/attributes")
+def get_attributes():
+    response = supabase.table("attributes").select("*").execute()
+    return response.data
+
+
+@app.post("/attributes")
+def create_attribute(attribute: Attribute):
+    print(f"--- [LOG] Adding Attribute '{attribute.name}' to Entity ID: {attribute.entity_id} ---")
+    response = supabase.table("attributes").insert({
+        "entity_id": attribute.entity_id,
+        "name": attribute.name,
+        "is_key": attribute.is_key,
+        "x": attribute.x,
+        "y": attribute.y
+    }).execute()
+    if not response.data:
+        raise HTTPException(status_code=500, detail="Failed to insert attribute")
+    print(f"--- [LOG] Attribute Saved: ID={response.data[0]['id']} ---")
+    return response.data[0]
+
+
+@app.put("/attributes/{attribute_id}")
+def update_attribute(attribute_id: str, attribute: Attribute):
+    status = "PRIMARY KEY" if attribute.is_key else "Regular Attribute"
+    print(f"--- [LOG] Updating Attribute '{attribute.name}': Status is now [{status}] ---")
+    
+    response = supabase.table("attributes").update({
+        "name": attribute.name,
+        "is_key": attribute.is_key,
+        "x": attribute.x,
+        "y": attribute.y
+    }).eq("id", attribute_id).execute()
+    if not response.data:
+        raise HTTPException(status_code=404, detail="Attribute not found")
+    return response.data[0]
+
+
+@app.delete("/attributes/{attribute_id}")
+def delete_attribute(attribute_id: str):
+    response = supabase.table("attributes").delete().eq("id", attribute_id).execute()
+    if not response.data:
+        raise HTTPException(status_code=404, detail="Attribute not found")
+    return {"message": "Attribute deleted"}
