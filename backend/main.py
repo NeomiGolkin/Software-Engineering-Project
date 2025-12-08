@@ -4,6 +4,7 @@ from pydantic import BaseModel
 from supabase import create_client, Client
 import os
 from dotenv import load_dotenv
+from typing import List, Optional, Dict, Any
 
 # טענת משתני סביבה מקובץ .env
 load_dotenv()  # טוען משתני סביבה מקובץ .env
@@ -50,14 +51,19 @@ class Attribute(BaseModel):
     y: float
 
 
-class RelationNode(BaseModel):
+class Relation(BaseModel):
     """
     המעויין עצמו - קשר ERD על הקנבס
+    Strict Schema:
+    id, name, x, y, connected_entities_count, migrated_attributes, connected_entity_ids
     """
     id: str | None = None
     name: str
     x: float
     y: float
+    connected_entities_count: int = 0
+    migrated_attributes: List[Dict[str, Any]] = [] # JSON/Array of migrated keys
+    connected_entity_ids: List[str] = [] # List of connected entity IDs
 
 
 class RelationLink(BaseModel):
@@ -67,6 +73,111 @@ class RelationLink(BaseModel):
     id: str | None = None
     relation_id: str
     entity_id: str
+
+
+# ====================
+# Helper: Recalculate Migrated Attributes
+# ====================
+def recalculate_migrated_attributes(relation_id: str):
+    """
+    Recalculates 'migrated_attributes', 'connected_entities_count', and 'connected_entity_ids' for a relation.
+    Optimized to use batch queries.
+    """
+    print(f"--- [DEBUG] Recalculating for Relation {relation_id} ---")
+    try:
+        # 1. Get all connected entities via links
+        links_res = supabase.table("relation_links").select("entity_id").eq("relation_id", relation_id).execute()
+        links = links_res.data or []
+        
+        if not links:
+            # No connections, clear everything
+            supabase.table("relations").update({
+                "migrated_attributes": [],
+                "connected_entities_count": 0,
+                "connected_entity_ids": []
+            }).eq("id", relation_id).execute()
+            return
+
+        entity_ids = [link["entity_id"] for link in links]
+        
+        # 2. Fetch ALL Entity Names in one query
+        ents_res = supabase.table("entities").select("id, name").in_("id", entity_ids).execute()
+        entities_map = {e["id"]: e["name"] for e in ents_res.data or []}
+        
+        # 3. Fetch ALL Key Attributes for these entities in one query
+        attrs_res = supabase.table("attributes").select("*").in_("entity_id", entity_ids).eq("is_key", True).execute()
+        all_keys = attrs_res.data or []
+        
+        # 4. Build the migrated list
+        migrated_list = []
+        for ent_id in entity_ids:
+            entity_name = entities_map.get(ent_id)
+            if not entity_name:
+                continue
+                
+            # Filter keys for this entity
+            entity_keys = [k for k in all_keys if k["entity_id"] == ent_id]
+            
+            for k in entity_keys:
+                migrated_list.append({
+                    "attribute_name": k["name"],
+                    "source_entity_name": entity_name,
+                    "source_entity_id": ent_id,
+                    "is_key": True
+                })
+        
+        # 5. Update the relation table
+        print(f"--- [DEBUG] Updating relation {relation_id} with {len(migrated_list)} migrated attributes ---")
+        supabase.table("relations").update({
+            "migrated_attributes": migrated_list,
+            "connected_entities_count": len(links),
+            "connected_entity_ids": entity_ids
+        }).eq("id", relation_id).execute()
+        
+        print(f"--- [LOG] Updated migrated_attributes for relation {relation_id} ---")
+
+    except Exception as e:
+        print(f"--- [LOG] Error recalculating migrated attributes: {e} ---")
+
+
+# ====================
+# Helper: Update Connected Keys for Entity Changes
+# ====================
+def update_connected_relations_for_entity(entity_id: str):
+    """
+    When an entity's attributes change (specifically keys), 
+    we need to update 'migrated_attributes' in all connected relations.
+    """
+    print(f"--- [DEBUG] Updating connected relations for Entity {entity_id} ---")
+    try:
+        links_res = supabase.table("relation_links").select("relation_id").eq("entity_id", entity_id).execute()
+        links = links_res.data or []
+        print(f"--- [DEBUG] Entity {entity_id} is connected to {len(links)} relations ---")
+        
+        for link in links:
+            recalculate_migrated_attributes(link["relation_id"])
+            
+    except Exception as e:
+        print(f"--- [LOG] Error updating connected relations for entity {entity_id}: {e} ---")
+
+
+# ====================
+# Helper: Sync Relation Attributes (Own Attributes)
+# ====================
+# Note: The user's strict schema didn't explicitly mention where to store the relation's OWN attributes 
+# (like "date" on "EnrollsIn"). 
+# However, the user said: "בעמודה הזאת *לא* נשמור את התכונות של הקשר עצמו, הן תשמרנה בטבלת תכונות הרגילה."
+# So we don't need a special column for them in 'relation' table unless requested.
+# The previous 'attributes_metadata' and 'attribute_count' might be redundant or separate.
+# I will keep 'sync_relation_attributes' but it won't write to 'relation' table unless we add those columns back.
+# The user's JSON example DOES NOT show 'attributes_metadata' or 'attribute_count'.
+# I will assume we ONLY stick to the strict schema provided.
+# But wait, the user previously asked for "attribute_count". 
+# The new prompt says "Final Schema Specifications" and lists specific columns.
+# It does NOT list 'attribute_count' (it lists 'connected_entities_count').
+# It does NOT list 'attributes_metadata'.
+# I will strictly follow the NEW schema. 
+# If the frontend needs relation attributes, it can fetch them from 'attributes' table using entity_id=relation_id.
 
 
 # ====================
@@ -81,15 +192,18 @@ def get_entities():
 @app.post("/entities")
 def create_entity(entity: Entity):
     print(f"--- [LOG] Creating Entity: {entity.name} at ({entity.x}, {entity.y}) ---")
-    response = supabase.table("entities").insert({
-        "name": entity.name,
-        "x": entity.x,
-        "y": entity.y
-    }).execute()
-    if not response.data:
-        raise HTTPException(status_code=500, detail="Failed to insert entity")
-    print(f"--- [LOG] Entity Created in DB: ID={response.data[0]['id']} ---")
-    return response.data[0]
+    try:
+        response = supabase.table("entities").insert({
+            "name": entity.name,
+            "x": entity.x,
+            "y": entity.y
+        }).execute()
+        if not response.data:
+            raise HTTPException(status_code=500, detail="Failed to insert entity")
+        return response.data[0]
+    except Exception as e:
+        print(f"--- [LOG] CRITICAL ERROR in create_entity: {e} ---")
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 @app.put("/entities/{entity_id}")
@@ -106,51 +220,26 @@ def update_entity(entity_id: str, entity: Entity):
 
 @app.delete("/entities")
 def delete_all_entities():
-    """
-    מוחק את כל הישויות,
-    את כל התכונות (Attributes),
-    ואת כל קשרי ה-ERD (גם המעויינים וגם החיבורים).
-    """
-    print("--- [LOG] Deleting ALL entities, attributes and relations (ERD) ---")
-
-    # ספירת ישויות / תכונות / קשרים לפני מחיקה (לוגים בלבד)
-    entities_res = supabase.table("entities").select("id").execute()
-    entities = entities_res.data or []
-
-    attributes_res = supabase.table("attributes").select("id").execute()
-    attributes = attributes_res.data or []
-
-    relation_nodes_res = supabase.table("relation_nodes").select("id").execute()
-    relation_nodes = relation_nodes_res.data or []
-
-    relation_links_res = supabase.table("relation_links").select("id").execute()
-    relation_links = relation_links_res.data or []
-
-    # מחיקת כל ה-Entities
-    for e in entities:
-        supabase.table("entities").delete().eq("id", e["id"]).execute()
-
-    # מחיקת כל ה-Attributes
-    supabase.table("attributes").delete().execute()
-
-    # מחיקת כל המעויינים + החיבורים
-    supabase.table("relation_links").delete().execute()
-    supabase.table("relation_nodes").delete().execute()
-
-    # אם השארנו את הטבלה הישנה 'relations' - ננקה גם אותה (לא חובה)
+    print("--- [LOG] Deleting ALL entities, attributes and relations ---")
     try:
-        supabase.table("relations").delete().execute()
-    except Exception:
-        pass
+        supabase.table("entities").delete().neq("id", "00000000-0000-0000-0000-000000000000").execute()
+    except Exception: pass
+    try:
+        supabase.table("attributes").delete().neq("id", "00000000-0000-0000-0000-000000000000").execute()
+    except Exception: pass
+    try:
+        supabase.table("relation_links").delete().neq("id", "00000000-0000-0000-0000-000000000000").execute()
+    except Exception: pass
+    try:
+        supabase.table("relations").delete().neq("id", "00000000-0000-0000-0000-000000000000").execute()
+    except Exception: pass
+    
+    # Cleanup old tables if they exist
+    try:
+        supabase.table("relation_nodes").delete().neq("id", "00000000-0000-0000-0000-000000000000").execute()
+    except Exception: pass
 
-    return {
-        "message": (
-            f"Deleted {len(entities)} entities, "
-            f"{len(attributes)} attributes, "
-            f"{len(relation_nodes)} relation nodes and "
-            f"{len(relation_links)} relation links (plus old 'relations' if existed)."
-        )
-    }
+    return {"message": "Deleted all data."}
 
 
 # ====================
@@ -164,7 +253,6 @@ def get_attributes():
 
 @app.post("/attributes")
 def create_attribute(attribute: Attribute):
-    print(f"--- [LOG] Adding Attribute '{attribute.name}' to Entity ID: {attribute.entity_id} ---")
     response = supabase.table("attributes").insert({
         "entity_id": attribute.entity_id,
         "name": attribute.name,
@@ -174,15 +262,18 @@ def create_attribute(attribute: Attribute):
     }).execute()
     if not response.data:
         raise HTTPException(status_code=500, detail="Failed to insert attribute")
-    print(f"--- [LOG] Attribute Saved: ID={response.data[0]['id']} ---")
-    return response.data[0]
+    
+    created_attr = response.data[0]
+    
+    # If it's a key (or became one), update connected relations
+    if attribute.is_key:
+        update_connected_relations_for_entity(attribute.entity_id)
+    
+    return created_attr
 
 
 @app.put("/attributes/{attribute_id}")
 def update_attribute(attribute_id: str, attribute: Attribute):
-    status = "PRIMARY KEY" if attribute.is_key else "Regular Attribute"
-    print(f"--- [LOG] Updating Attribute '{attribute.name}': Status is now [{status}] ---")
-
     response = supabase.table("attributes").update({
         "name": attribute.name,
         "is_key": attribute.is_key,
@@ -191,58 +282,87 @@ def update_attribute(attribute_id: str, attribute: Attribute):
     }).eq("id", attribute_id).execute()
     if not response.data:
         raise HTTPException(status_code=404, detail="Attribute not found")
+    
+    # Update connected relations (in case is_key changed)
+    update_connected_relations_for_entity(attribute.entity_id)
+
     return response.data[0]
 
 
 @app.delete("/attributes/{attribute_id}")
 def delete_attribute(attribute_id: str):
+    attr_res = supabase.table("attributes").select("entity_id", "is_key").eq("id", attribute_id).execute()
+    entity_id = None
+    was_key = False
+    if attr_res.data:
+        entity_id = attr_res.data[0]["entity_id"]
+        was_key = attr_res.data[0]["is_key"]
+
     response = supabase.table("attributes").delete().eq("id", attribute_id).execute()
-    if not response.data:
-        raise HTTPException(status_code=404, detail="Attribute not found")
+    
+    if entity_id and was_key:
+        update_connected_relations_for_entity(entity_id)
+
     return {"message": "Attribute deleted"}
 
 
 # ====================
-# נתיבים - Relation Nodes (המעויינים)
+# נתיבים - Relation (הטבלה החדשה)
 # ====================
+# Note: Frontend might still be calling /relation-nodes. We can keep the endpoint name 
+# but interact with 'relation' table.
 @app.get("/relation-nodes")
-def get_relation_nodes():
-    response = supabase.table("relation_nodes").select("*").execute()
+def get_relations():
+    response = supabase.table("relations").select("*").execute()
     return response.data
 
 
 @app.post("/relation-nodes")
-def create_relation_node(node: RelationNode):
-    response = supabase.table("relation_nodes").insert({
-        "name": node.name,
-        "x": node.x,
-        "y": node.y,
-    }).execute()
-    if not response.data:
-        raise HTTPException(status_code=500, detail="Failed to insert relation node")
-    return response.data[0]
+def create_relation(node: Relation):
+    try:
+        # Initialize with empty list and 0 count
+        response = supabase.table("relations").insert({
+            "name": node.name,
+            "x": node.x,
+            "y": node.y,
+            "connected_entities_count": 0,
+            "migrated_attributes": [],
+            "connected_entity_ids": []
+        }).execute()
+        
+        if not response.data:
+            raise HTTPException(status_code=500, detail="Failed to insert relation")
+        
+        return response.data[0]
+    except Exception as e:
+        print(f"--- [LOG] CRITICAL ERROR in create_relation: {e} ---")
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 @app.put("/relation-nodes/{relation_id}")
-def update_relation_node(relation_id: str, node: RelationNode):
-    response = supabase.table("relation_nodes").update({
+def update_relation(relation_id: str, node: Relation):
+    # Only update name/x/y from frontend drag/rename
+    # Metadata is updated via links
+    response = supabase.table("relations").update({
         "name": node.name,
         "x": node.x,
         "y": node.y,
     }).eq("id", relation_id).execute()
+    
     if not response.data:
-        raise HTTPException(status_code=404, detail="Relation node not found")
+        raise HTTPException(status_code=404, detail="Relation not found")
+    
     return response.data[0]
 
 
 @app.delete("/relation-nodes")
-def delete_all_relation_nodes():
-    supabase.table("relation_nodes").delete().execute()
-    return {"message": "Deleted all relation nodes."}
+def delete_all_relations_endpoint():
+    supabase.table("relations").delete().neq("id", "00000000-0000-0000-0000-000000000000").execute()
+    return {"message": "Deleted all relations."}
 
 
 # ====================
-# נתיבים - Relation Links (חיבור מעויין ↔ ישות)
+# נתיבים - Relation Links
 # ====================
 @app.get("/relation-links")
 def get_relation_links():
@@ -252,16 +372,44 @@ def get_relation_links():
 
 @app.post("/relation-links")
 def create_relation_link(link: RelationLink):
+    # 1. Create the link
     response = supabase.table("relation_links").insert({
         "relation_id": link.relation_id,
         "entity_id": link.entity_id,
     }).execute()
     if not response.data:
         raise HTTPException(status_code=500, detail="Failed to insert relation link")
-    return response.data[0]
+    
+    created_link = response.data[0]
+
+    # 2. Update Relation Metadata
+    try:
+        recalculate_migrated_attributes(link.relation_id)
+    except Exception as e:
+        print(f"--- [LOG] Error updating relation metadata: {e} ---")
+
+    return created_link
+
+
+@app.delete("/relation-links/{relation_id}/{entity_id}")
+def delete_relation_link_specific(relation_id: str, entity_id: str):
+    """
+    Deletes a specific link between a relation and an entity.
+    """
+    print(f"--- [LOG] Deleting link between Relation {relation_id} and Entity {entity_id} ---")
+    try:
+        response = supabase.table("relation_links").delete().eq("relation_id", relation_id).eq("entity_id", entity_id).execute()
+        
+        # Recalculate metadata
+        recalculate_migrated_attributes(relation_id)
+        
+        return {"message": "Link deleted"}
+    except Exception as e:
+        print(f"--- [LOG] Error deleting relation link: {e} ---")
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 @app.delete("/relation-links")
 def delete_all_relation_links():
-    supabase.table("relation_links").delete().execute()
+    supabase.table("relation_links").delete().neq("id", "00000000-0000-0000-0000-000000000000").execute()
     return {"message": "Deleted all relation links."}

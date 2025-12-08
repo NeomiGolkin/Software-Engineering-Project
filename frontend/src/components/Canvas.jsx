@@ -1,11 +1,11 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import axios from "axios";
 
 const ENTITY_WIDTH = 100;
 const ENTITY_HEIGHT = 50;
-const ATTR_WIDTH = 80;
-const ATTR_HEIGHT = 40;
-const RELATION_SIZE = 40;
+const ATTR_WIDTH = 100; // Wider for ellipse
+const ATTR_HEIGHT = 50; // Taller for ellipse
+const RELATION_SIZE = 60; // Slightly larger for better visibility
 
 export default function Canvas() {
   const [entities, setEntities] = useState([]);
@@ -16,6 +16,9 @@ export default function Canvas() {
   const [draggingId, setDraggingId] = useState(null);       // id של מה שנגרר
   const [draggingType, setDraggingType] = useState(null);   // 'entity' | 'attribute' | 'relation'
   const [offset, setOffset] = useState({ x: 0, y: 0 });
+  const dragStartPos = useRef(null);
+  const latestHandleMouseUp = useRef(null);
+
 
   const [contextMenu, setContextMenu] = useState(null);     // תפריט ימני לישות
   const [activeRelationId, setActiveRelationId] = useState(null); // המעויין במצב חיבור
@@ -47,6 +50,44 @@ export default function Canvas() {
       .catch((err) => console.log(err));
   };
 
+  // ===== Global MouseUp Listener for Dragging =====
+  useEffect(() => {
+    if (draggingId) {
+      const handleGlobalMouseUp = () => {
+        handleMouseUp();
+      };
+      window.addEventListener("mouseup", handleGlobalMouseUp);
+      return () => {
+        window.removeEventListener("mouseup", handleGlobalMouseUp);
+      };
+    }
+  }, [draggingId]); // Re-attach if draggingId changes (which means drag started)
+
+  // ===== Helper: Generate Unique Name =====
+  const generateUniqueName = (baseName, existingItems, parentId = null) => {
+    let counter = 1;
+    let newName = baseName;
+
+    // Filter items to check against
+    let relevantItems = existingItems;
+
+    // If it's an attribute, only check against siblings (same parent)
+    if (baseName === "Attribute" && parentId) {
+      relevantItems = existingItems.filter(item => item.entity_id === parentId);
+    }
+
+    const names = relevantItems.map(item => item.name);
+    if (!names.includes(newName)) return newName;
+
+    counter = 2;
+    newName = `${baseName}${counter}`;
+    while (names.includes(newName)) {
+      counter++;
+      newName = `${baseName}${counter}`;
+    }
+    return newName;
+  };
+
   // ===== גרירה מהסרגל לקנבס =====
   const handleDrop = (e) => {
     e.preventDefault();
@@ -61,7 +102,8 @@ export default function Canvas() {
     const type = symbol.type || "entity";
 
     if (type === "entity") {
-      const newEntity = { name: symbol.name || "Entity", x, y };
+      const name = generateUniqueName("Entity", entities);
+      const newEntity = { name, x, y };
       axios
         .post("http://localhost:8000/entities", newEntity)
         .then((res) => {
@@ -69,7 +111,8 @@ export default function Canvas() {
         })
         .catch((err) => console.log(err));
     } else if (type === "relation") {
-      const newNode = { name: symbol.name || "Relationship", x, y };
+      const name = generateUniqueName("Relation", relationNodes);
+      const newNode = { name, x, y };
       axios
         .post("http://localhost:8000/relation-nodes", newNode)
         .then((res) => {
@@ -86,6 +129,23 @@ export default function Canvas() {
     e.stopPropagation();
     setDraggingId(id);
     setDraggingType(type);
+
+    // Store initial position to detect if it was a click or a drag
+    let initialX = 0;
+    let initialY = 0;
+
+    if (type === "entity") {
+      const ent = entities.find(e => e.id === id);
+      if (ent) { initialX = ent.x; initialY = ent.y; }
+    } else if (type === "attribute") {
+      const attr = attributes.find(a => a.id === id);
+      if (attr) { initialX = attr.x; initialY = attr.y; }
+    } else if (type === "relation") {
+      const rel = relationNodes.find(r => r.id === id);
+      if (rel) { initialX = rel.x; initialY = rel.y; }
+    }
+
+    dragStartPos.current = { x: initialX, y: initialY };
 
     const rect = e.target.getBoundingClientRect();
     setOffset({ x: e.clientX - rect.left, y: e.clientY - rect.top });
@@ -127,10 +187,50 @@ export default function Canvas() {
         )
       );
     } else if (draggingType === "relation") {
+      const node = relationNodes.find((n) => n.id === draggingId);
+      if (!node) return;
+
+      const dx = x - node.x;
+      const dy = y - node.y;
+
+      // Move relation node
       setRelationNodes((prev) =>
-        prev.map((node) =>
-          node.id === draggingId ? { ...node, x, y } : node
+        prev.map((n) =>
+          n.id === draggingId ? { ...n, x, y } : n
         )
+      );
+
+      // Move attributes of this relation
+      setAttributes((prev) =>
+        prev.map((attr) =>
+          attr.entity_id === draggingId
+            ? { ...attr, x: attr.x + dx, y: attr.y + dy }
+            : attr
+        )
+      );
+
+      // Find connected entities
+      const connectedLinks = relationLinks.filter(link => link.relation_id === draggingId);
+      const connectedEntityIds = connectedLinks.map(link => link.entity_id);
+
+      // Move connected entities
+      setEntities((prev) =>
+        prev.map((ent) => {
+          if (connectedEntityIds.includes(ent.id)) {
+            return { ...ent, x: ent.x + dx, y: ent.y + dy };
+          }
+          return ent;
+        })
+      );
+
+      // Move attributes of connected entities
+      setAttributes((prev) =>
+        prev.map((attr) => {
+          if (connectedEntityIds.includes(attr.entity_id)) {
+            return { ...attr, x: attr.x + dx, y: attr.y + dy };
+          }
+          return attr;
+        })
       );
     }
   };
@@ -138,44 +238,92 @@ export default function Canvas() {
   const handleMouseUp = () => {
     if (!draggingId || !draggingType) return;
 
-    if (draggingType === "entity") {
-      const entity = entities.find((e) => e.id === draggingId);
-      if (entity) {
-        axios
-          .put(`http://localhost:8000/entities/${entity.id}`, entity)
-          .catch((err) => console.log(err));
+    // Check if position actually changed significantly (> 1px)
+    let hasMoved = false;
+    if (dragStartPos.current) {
+      let currentX = 0;
+      let currentY = 0;
 
-        // שומר גם את מיקום התכונות
-        attributes
-          .filter((a) => a.entity_id === entity.id)
-          .forEach((attr) => {
-            axios
-              .put(`http://localhost:8000/attributes/${attr.id}`, attr)
-              .catch((err) => console.log(err));
+      if (draggingType === "entity") {
+        const ent = entities.find(e => e.id === draggingId);
+        if (ent) { currentX = ent.x; currentY = ent.y; }
+      } else if (draggingType === "attribute") {
+        const attr = attributes.find(a => a.id === draggingId);
+        if (attr) { currentX = attr.x; currentY = attr.y; }
+      } else if (draggingType === "relation") {
+        const rel = relationNodes.find(r => r.id === draggingId);
+        if (rel) { currentX = rel.x; currentY = rel.y; }
+      }
+
+      const dist = Math.sqrt(Math.pow(currentX - dragStartPos.current.x, 2) + Math.pow(currentY - dragStartPos.current.y, 2));
+      if (dist > 1) hasMoved = true;
+    }
+
+    // Only send PUT if moved significantly
+    if (hasMoved) {
+      if (draggingType === "entity") {
+        const entity = entities.find((e) => e.id === draggingId);
+        if (entity) {
+          axios
+            .put(`http://localhost:8000/entities/${entity.id}`, entity)
+            .catch((err) => console.log(err));
+
+          // שומר גם את מיקום התכונות
+          attributes
+            .filter((a) => a.entity_id === entity.id)
+            .forEach((attr) => {
+              axios
+                .put(`http://localhost:8000/attributes/${attr.id}`, attr)
+                .catch((err) => console.log(err));
+            });
+        }
+      } else if (draggingType === "attribute") {
+        const attr = attributes.find((a) => a.id === draggingId);
+        if (attr) {
+          axios
+            .put(`http://localhost:8000/attributes/${attr.id}`, attr)
+            .catch((err) => console.log(err));
+        }
+      } else if (draggingType === "relation") {
+        const node = relationNodes.find((n) => n.id === draggingId);
+        if (node) {
+          axios
+            .put(`http://localhost:8000/relation-nodes/${node.id}`, node)
+            .catch((err) => console.log(err));
+
+          // Save relation attributes
+          attributes.filter(a => a.entity_id === node.id).forEach(attr => {
+            axios.put(`http://localhost:8000/attributes/${attr.id}`, attr).catch(console.error);
           });
-      }
-    } else if (draggingType === "attribute") {
-      const attr = attributes.find((a) => a.id === draggingId);
-      if (attr) {
-        axios
-          .put(`http://localhost:8000/attributes/${attr.id}`, attr)
-          .catch((err) => console.log(err));
-      }
-    } else if (draggingType === "relation") {
-      const node = relationNodes.find((n) => n.id === draggingId);
-      if (node) {
-        axios
-          .put(`http://localhost:8000/relation-nodes/${node.id}`, node)
-          .catch((err) => console.log(err));
+
+          // Save connected entities and their attributes
+          const connectedLinks = relationLinks.filter(link => link.relation_id === draggingId);
+          const connectedEntityIds = connectedLinks.map(link => link.entity_id);
+
+          connectedEntityIds.forEach(entId => {
+            const ent = entities.find(e => e.id === entId);
+            if (ent) {
+              axios.put(`http://localhost:8000/entities/${ent.id}`, ent).catch(console.error);
+            }
+            // Attributes
+            attributes.filter(a => a.entity_id === entId).forEach(attr => {
+              axios.put(`http://localhost:8000/attributes/${attr.id}`, attr).catch(console.error);
+            });
+          });
+        }
       }
     }
 
     setDraggingId(null);
     setDraggingType(null);
+    dragStartPos.current = null;
   };
 
+  // Update the ref on every render so the global listener always has the fresh function
+  latestHandleMouseUp.current = handleMouseUp;
+
   // ===== תפריט קליק ימני (הוספת תכונה / שינוי שם וכו') =====
-  const handleContextMenu = (e, entityId) => {
+  const handleContextMenu = (e, id, type) => {
     e.preventDefault();
     e.stopPropagation();
 
@@ -186,22 +334,31 @@ export default function Canvas() {
     setContextMenu({
       x: e.clientX - canvasRect.left,
       y: e.clientY - canvasRect.top,
-      entityId,
+      targetId: id,
+      targetType: type
     });
   };
 
   const handleAddAttribute = () => {
     if (!contextMenu) return;
 
-    const entity = entities.find((e) => e.id === contextMenu.entityId);
-    if (!entity) return;
+    let parent = null;
+    if (contextMenu.targetType === "entity") {
+      parent = entities.find((e) => e.id === contextMenu.targetId);
+    } else if (contextMenu.targetType === "relation") {
+      parent = relationNodes.find((r) => r.id === contextMenu.targetId);
+    }
+
+    if (!parent) return;
+
+    const name = generateUniqueName("Attribute", attributes, parent.id);
 
     const newAttr = {
-      entity_id: entity.id,
-      name: "Attribute",
+      entity_id: parent.id,
+      name: name,
       is_key: false,
-      x: entity.x + 100,
-      y: entity.y - 50,
+      x: parent.x + 120,
+      y: parent.y - 60,
     };
 
     axios
@@ -216,9 +373,15 @@ export default function Canvas() {
   // ===== שינוי שם של ישות / תכונה =====
   const handleRename = (id, type, currentName) => {
     const name = prompt("Enter new name:", currentName);
-    if (!name) return;
+    if (!name || name === currentName) return;
 
     if (type === "entity") {
+      // Check for duplicates
+      if (entities.some(e => e.name === name)) {
+        alert("Entity name must be unique!");
+        return;
+      }
+
       const updatedEntities = entities.map((e) =>
         e.id === id ? { ...e, name } : e
       );
@@ -228,6 +391,16 @@ export default function Canvas() {
         .put(`http://localhost:8000/entities/${id}`, entity)
         .catch(console.error);
     } else if (type === "attribute") {
+      // Check for duplicates within the same entity
+      const attrToRename = attributes.find(a => a.id === id);
+      if (attrToRename) {
+        const siblings = attributes.filter(a => a.entity_id === attrToRename.entity_id && a.id !== id);
+        if (siblings.some(a => a.name === name)) {
+          alert("Attribute name must be unique within the entity!");
+          return;
+        }
+      }
+
       const updatedAttributes = attributes.map((a) =>
         a.id === id ? { ...a, name } : a
       );
@@ -242,7 +415,13 @@ export default function Canvas() {
   // ===== שינוי שם קשר (מעויין) =====
   const handleRenameRelationNode = (id, currentName) => {
     const name = prompt("Enter relation name:", currentName);
-    if (!name) return;
+    if (!name || name === currentName) return;
+
+    // Check for duplicates
+    if (relationNodes.some(n => n.name === name)) {
+      alert("Relation name must be unique!");
+      return;
+    }
 
     const updatedNodes = relationNodes.map((n) =>
       n.id === id ? { ...n, name } : n
@@ -297,7 +476,6 @@ export default function Canvas() {
       axios.delete("http://localhost:8000/entities"),
       axios.delete("http://localhost:8000/relation-nodes"),
       axios.delete("http://localhost:8000/relation-links"),
-      // אם בעתיד תוסיפו endpoint למחיקת כל attributes אפשר להוסיף אותו כאן
     ])
       .catch((err) => {
         console.log("Error while clearing on backend:", err);
@@ -312,22 +490,30 @@ export default function Canvas() {
       });
   };
 
-  // ===== קווים: ישות ↔ Attribute =====
+  // ===== קווים: ישות/קשר ↔ Attribute =====
   const renderAttributeLines = () => {
     return attributes.map((attr) => {
-      const entity = entities.find((e) => e.id === attr.entity_id);
-      if (!entity) return null;
+      // Find parent (Entity OR Relation)
+      let parent = entities.find((e) => e.id === attr.entity_id);
+      let isRelation = false;
 
-      const ex = entity.x + ENTITY_WIDTH / 2;
-      const ey = entity.y + ENTITY_HEIGHT / 2;
+      if (!parent) {
+        parent = relationNodes.find((r) => r.id === attr.entity_id);
+        isRelation = true;
+      }
+
+      if (!parent) return null;
+
+      const px = parent.x + (isRelation ? RELATION_SIZE / 2 : ENTITY_WIDTH / 2);
+      const py = parent.y + (isRelation ? RELATION_SIZE / 2 : ENTITY_HEIGHT / 2);
       const ax = attr.x + ATTR_WIDTH / 2;
       const ay = attr.y + ATTR_HEIGHT / 2;
 
       return (
         <line
           key={`attr-line-${attr.id}`}
-          x1={ex}
-          y1={ey}
+          x1={px}
+          y1={py}
           x2={ax}
           y2={ay}
           stroke="black"
@@ -363,6 +549,24 @@ export default function Canvas() {
     });
   };
 
+  // ===== ניתוק ישות מקשר =====
+  const handleDisconnect = (relationId, entityId) => {
+    if (!window.confirm("Are you sure you want to disconnect this entity?")) return;
+
+    axios
+      .delete(`http://localhost:8000/relation-links/${relationId}/${entityId}`)
+      .then(() => {
+        setRelationLinks((prev) =>
+          prev.filter(
+            (link) =>
+              !(link.relation_id === relationId && link.entity_id === entityId)
+          )
+        );
+        setContextMenu(null);
+      })
+      .catch((err) => console.error("Error disconnecting entity:", err));
+  };
+
   return (
     <div onClick={() => setContextMenu(null)}>
       {/* סרגל */}
@@ -392,6 +596,7 @@ export default function Canvas() {
             cursor: "grab",
             userSelect: "none",
             marginRight: "10px",
+            border: "1px solid #999"
           }}
         >
           Entity
@@ -403,7 +608,7 @@ export default function Canvas() {
           onDragStart={(e) =>
             e.dataTransfer.setData(
               "symbol",
-              JSON.stringify({ type: "relation", name: "Relationship" })
+              JSON.stringify({ type: "relation", name: "Relation" })
             )
           }
           style={{
@@ -415,9 +620,10 @@ export default function Canvas() {
             cursor: "grab",
             userSelect: "none",
             marginRight: "10px",
+            border: "1px solid #999"
           }}
         >
-          קשר
+          Relation
         </div>
 
         {/* ניקוי לוח */}
@@ -480,7 +686,7 @@ export default function Canvas() {
               top: attr.y,
               width: ATTR_WIDTH,
               height: ATTR_HEIGHT,
-              borderRadius: "50%",
+              borderRadius: "50%", // Ellipse shape
               border: "1px solid black",
               backgroundColor: "white",
               display: "flex",
@@ -490,6 +696,7 @@ export default function Canvas() {
               textDecoration: attr.is_key ? "underline" : "none",
               fontSize: "12px",
               zIndex: 15,
+              boxShadow: "1px 1px 3px rgba(0,0,0,0.3)"
             }}
           >
             {attr.name}
@@ -504,7 +711,7 @@ export default function Canvas() {
             onDoubleClick={() =>
               handleRename(entity.id, "entity", entity.name)
             }
-            onContextMenu={(e) => handleContextMenu(e, entity.id)}
+            onContextMenu={(e) => handleContextMenu(e, entity.id, "entity")}
             onClick={(e) => handleEntityClickForRelation(entity.id, e)}
             style={{
               position: "absolute",
@@ -512,13 +719,14 @@ export default function Canvas() {
               top: entity.y,
               width: ENTITY_WIDTH,
               height: ENTITY_HEIGHT,
-              border: "1px solid blue",
-              backgroundColor: "#b3d9ff",
+              backgroundColor: "lightgreen",
+              border: "1px solid black",
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
               cursor: "grab",
-              zIndex: 20,
+              zIndex: 10,
+              boxShadow: "2px 2px 5px rgba(0,0,0,0.3)"
             }}
           >
             {entity.name}
@@ -526,30 +734,35 @@ export default function Canvas() {
         ))}
 
         {/* קשרים (מעויינים) */}
-        {relationNodes.map((node) => (
+        {relationNodes.map((rel) => (
           <div
-            key={node.id}
-            onMouseDown={(e) => startDrag(e, node.id, "relation")}
-            onClick={(e) => handleRelationNodeClick(node.id, e)}
+            key={rel.id}
+            onMouseDown={(e) => startDrag(e, rel.id, "relation")}
+            onClick={(e) => handleRelationNodeClick(rel.id, e)}
             onDoubleClick={() =>
-              handleRenameRelationNode(node.id, node.name)
+              handleRenameRelationNode(rel.id, rel.name)
             }
+            onContextMenu={(e) => handleContextMenu(e, rel.id, "relation")}
             style={{
               position: "absolute",
-              left: node.x,
-              top: node.y,
+              left: rel.x,
+              top: rel.y,
               width: RELATION_SIZE,
               height: RELATION_SIZE,
               backgroundColor:
-                activeRelationId === node.id ? "#ffb347" : "#ffe599",
-              border: "2px solid orange",
+                activeRelationId === rel.id ? "#ffecb3" : "#ffd966",
+              border:
+                activeRelationId === rel.id
+                  ? "2px solid orange"
+                  : "1px solid black",
               transform: "rotate(45deg)",
               cursor: "grab",
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
               boxSizing: "border-box",
-              zIndex: 25,
+              zIndex: 10,
+              boxShadow: "2px 2px 5px rgba(0,0,0,0.3)"
             }}
           >
             <span
@@ -561,7 +774,7 @@ export default function Canvas() {
                 pointerEvents: "none",
               }}
             >
-              {node.name}
+              {rel.name}
             </span>
           </div>
         ))}
@@ -571,50 +784,96 @@ export default function Canvas() {
           <div
             style={{
               position: "absolute",
-              left: contextMenu.x,
               top: contextMenu.y,
+              left: contextMenu.x,
               backgroundColor: "white",
               border: "1px solid #ccc",
               boxShadow: "2px 2px 5px rgba(0,0,0,0.2)",
-              zIndex: 100,
+              zIndex: 1000,
               display: "flex",
               flexDirection: "column",
-              minWidth: "120px",
             }}
           >
-            <div
+            <button
               onClick={handleAddAttribute}
               style={{
-                padding: "8px",
+                padding: "5px 10px",
                 cursor: "pointer",
-                borderBottom: "1px solid #eee",
+                border: "none",
+                background: "transparent",
+                textAlign: "left",
               }}
-              onMouseOver={(e) => (e.target.style.background = "#f0f0f0")}
-              onMouseOut={(e) => (e.target.style.background = "white")}
             >
               הוסף תכונה
-            </div>
-            <div
+            </button>
+            <button
               onClick={() => {
-                const entity = entities.find(
-                  (e) => e.id === contextMenu.entityId
-                );
-                if (entity) {
-                  handleRename(entity.id, "entity", entity.name);
+                if (contextMenu.targetType === "entity") {
+                  const ent = entities.find((e) => e.id === contextMenu.targetId);
+                  if (ent) handleRename(ent.id, "entity", ent.name);
+                } else if (contextMenu.targetType === "relation") {
+                  const rel = relationNodes.find(
+                    (r) => r.id === contextMenu.targetId
+                  );
+                  if (rel) handleRenameRelationNode(rel.id, rel.name);
                 }
                 setContextMenu(null);
               }}
               style={{
-                padding: "8px",
+                padding: "5px 10px",
                 cursor: "pointer",
-                borderBottom: "1px solid #eee",
+                border: "none",
+                background: "transparent",
+                textAlign: "left",
               }}
-              onMouseOver={(e) => (e.target.style.background = "#f0f0f0")}
-              onMouseOut={(e) => (e.target.style.background = "white")}
             >
               שנה שם
-            </div>
-            {/* אפשר בעתיד להוסיף מחיקה אמיתית לישות כשיהיה endpoint מתאים */}
+            </button>
+
+            {/* Disconnect Options for Relations */}
+            {contextMenu.targetType === "relation" && (
+              <>
+                <hr style={{ margin: "2px 0" }} />
+                <div style={{ padding: "5px 10px", fontWeight: "bold", fontSize: "12px", color: "#666" }}>Disconnect:</div>
+                {relationLinks
+                  .filter(link => link.relation_id === contextMenu.targetId)
+                  .map(link => {
+                    const ent = entities.find(e => e.id === link.entity_id);
+                    if (!ent) return null;
+                    return (
+                      <button
+                        key={link.entity_id}
+                        onClick={() => handleDisconnect(contextMenu.targetId, link.entity_id)}
+                        style={{
+                          padding: "5px 10px",
+                          cursor: "pointer",
+                          border: "none",
+                          background: "transparent",
+                          textAlign: "left",
+                          color: "red"
+                        }}
+                      >
+                        {ent.name}
+                      </button>
+                    );
+                  })
+                }
+              </>
+            )}
+
+            <button
+              onClick={() => setContextMenu(null)}
+              style={{
+                padding: "5px 10px",
+                cursor: "pointer",
+                border: "none",
+                background: "transparent",
+                textAlign: "left",
+                borderTop: "1px solid #eee",
+              }}
+            >
+              Cancel
+            </button>
           </div>
         )}
       </div>
