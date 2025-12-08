@@ -22,11 +22,17 @@ export default function Canvas() {
 
   const [contextMenu, setContextMenu] = useState(null);     // תפריט ימני לישות
   const [activeRelationId, setActiveRelationId] = useState(null); // המעויין במצב חיבור
+  const [edgeTypes, setEdgeTypes] = useState({}); // מאחסן את סוג החץ לכל קשר: {linkId: 'line'|'triangle'|'circle'}
 
   // ===== טעינה ראשונית מהשרת =====
   useEffect(() => {
     fetchData();
   }, []);
+
+  // בדיקה שהקוד נטען
+  useEffect(() => {
+    console.log('Canvas loaded! Edge types available:', Object.keys(edgeTypes).length);
+  }, [edgeTypes]);
 
   const fetchData = () => {
     axios
@@ -523,6 +529,20 @@ export default function Canvas() {
     });
   };
 
+  // ===== לחיצה על קו - החלפת סוג החץ =====
+  const handleEdgeClick = (e, linkId) => {
+    e.stopPropagation();
+    const currentType = edgeTypes[linkId] || 'line';
+    const types = ['line', 'triangle', 'circle'];
+    const currentIndex = types.indexOf(currentType);
+    const nextType = types[(currentIndex + 1) % types.length];
+
+    setEdgeTypes(prev => ({
+      ...prev,
+      [linkId]: nextType
+    }));
+  };
+
   // ===== קווים: מעויין ↔ ישות =====
   const renderRelationLines = () => {
     return relationLinks.map((link) => {
@@ -532,8 +552,49 @@ export default function Canvas() {
 
       const x1 = rel.x + RELATION_SIZE / 2;
       const y1 = rel.y + RELATION_SIZE / 2;
-      const x2 = ent.x + ENTITY_WIDTH / 2;
-      const y2 = ent.y + ENTITY_HEIGHT / 2;
+
+      // מרכז הישות
+      const entCenterX = ent.x + ENTITY_WIDTH / 2;
+      const entCenterY = ent.y + ENTITY_HEIGHT / 2;
+
+      // חישוב הזווית
+      const angle = Math.atan2(entCenterY - y1, entCenterX - x1);
+
+      // חישוב נקודת חיתוך עם מלבן הישות
+      const dx = x1 - entCenterX;
+      const dy = y1 - entCenterY;
+
+      const halfW = ENTITY_WIDTH / 2;
+      const halfH = ENTITY_HEIGHT / 2;
+
+      // מונע חלוקה באפס
+      const tX = dx === 0 ? Infinity : halfW / Math.abs(dx);
+      const tY = dy === 0 ? Infinity : halfH / Math.abs(dy);
+
+      const t = Math.min(tX, tY);
+
+      // הנקודה על המסגרת
+      const x2 = entCenterX + t * dx;
+      const y2 = entCenterY + t * dy;
+
+      const edgeType = edgeTypes[link.id] || 'line';
+
+      console.log(`Rendering link ${link.id}: type = ${edgeType}`);
+
+      // קו בסיסי
+      const line = (
+        <line
+          key={`rel-line-${link.id}`}
+          x1={x1}
+          y1={y1}
+          x2={x2}
+          y2={y2}
+          stroke="white"
+          strokeWidth="2"
+          style={{ cursor: 'pointer', pointerEvents: 'auto' }}
+          onClick={(e) => handleEdgeClick(e, link.id)}
+        />
+      );
 
       return (
         <line
@@ -544,8 +605,20 @@ export default function Canvas() {
           y2={y2}
           stroke="white"
           strokeWidth="2"
+          markerEnd={
+            edgeType === 'triangle' ? 'url(#triangle)' :
+              edgeType === 'circle' ? 'url(#circle)' :
+                'none'
+          }
+          style={{ cursor: 'pointer', pointerEvents: 'auto' }}
+          onClick={(e) => {
+            e.stopPropagation();
+            handleEdgeClick(e, link.id);
+          }}
         />
       );
+
+
     });
   };
 
@@ -636,7 +709,7 @@ export default function Canvas() {
       </div>
 
       {/* קנבס */}
-      <div
+      < div
         className="canvas-container"
         onDrop={handleDrop}
         onDragOver={handleDragOver}
@@ -653,7 +726,7 @@ export default function Canvas() {
         }}
       >
         {/* SVG – כל הקווים */}
-        <svg
+        < svg
           style={{
             position: "absolute",
             top: 0,
@@ -663,220 +736,253 @@ export default function Canvas() {
             pointerEvents: "none",
           }}
         >
-          {renderAttributeLines()}
-          {renderRelationLines()}
-        </svg>
+          <defs>
+            <marker
+              id="triangle"
+              markerWidth="12"
+              markerHeight="12"
+              refX="12"
+              refY="6"
+              orient="auto"
+            >
+              <path d="M0,0 L0,12 L12,6 z" fill="white" />
+            </marker>
+            <marker
+              id="circle"
+              markerWidth="12"
+              markerHeight="12"
+              refX="6"
+              refY="6"
+              orient="auto"
+            >
+              <path d="M0,0 A6,6 0 0,1 0,12 Z" fill="#222" stroke="none" />
+              <path d="M0,0 A6,6 0 0,1 0,12" fill="none" stroke="white" strokeWidth="2" />
+            </marker>
+          </defs>
+          <g style={{ pointerEvents: "auto" }}>
+            {renderAttributeLines()}
+            {renderRelationLines()}
+          </g>
+        </svg >
 
         {/* תכונות */}
-        {attributes.map((attr) => (
-          <div
-            key={attr.id}
-            onMouseDown={(e) => startDrag(e, attr.id, "attribute")}
-            onDoubleClick={(e) => {
-              e.stopPropagation();
-              handleToggleKey(attr);
-            }}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              handleRename(attr.id, "attribute", attr.name);
-            }}
-            style={{
-              position: "absolute",
-              left: attr.x,
-              top: attr.y,
-              width: ATTR_WIDTH,
-              height: ATTR_HEIGHT,
-              borderRadius: "50%", // Ellipse shape
-              border: "1px solid black",
-              backgroundColor: "white",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              cursor: "grab",
-              textDecoration: attr.is_key ? "underline" : "none",
-              fontSize: "12px",
-              zIndex: 15,
-              boxShadow: "1px 1px 3px rgba(0,0,0,0.3)"
-            }}
-          >
-            {attr.name}
-          </div>
-        ))}
+        {
+          attributes.map((attr) => (
+            <div
+              key={attr.id}
+              onMouseDown={(e) => startDrag(e, attr.id, "attribute")}
+              onDoubleClick={(e) => {
+                e.stopPropagation();
+                handleToggleKey(attr);
+              }}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                handleRename(attr.id, "attribute", attr.name);
+              }}
+              style={{
+                position: "absolute",
+                left: attr.x,
+                top: attr.y,
+                width: ATTR_WIDTH,
+                height: ATTR_HEIGHT,
+                borderRadius: "50%", // Ellipse shape
+                border: "1px solid black",
+                backgroundColor: "white",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                cursor: "grab",
+                textDecoration: attr.is_key ? "underline" : "none",
+                fontSize: "12px",
+                zIndex: 15,
+                boxShadow: "1px 1px 3px rgba(0,0,0,0.3)"
+              }}
+            >
+              {attr.name}
+            </div>
+          ))
+        }
 
         {/* ישויות */}
-        {entities.map((entity) => (
-          <div
-            key={entity.id}
-            onMouseDown={(e) => startDrag(e, entity.id, "entity")}
-            onDoubleClick={() =>
-              handleRename(entity.id, "entity", entity.name)
-            }
-            onContextMenu={(e) => handleContextMenu(e, entity.id, "entity")}
-            onClick={(e) => handleEntityClickForRelation(entity.id, e)}
-            style={{
-              position: "absolute",
-              left: entity.x,
-              top: entity.y,
-              width: ENTITY_WIDTH,
-              height: ENTITY_HEIGHT,
-              backgroundColor: "lightgreen",
-              border: "1px solid black",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              cursor: "grab",
-              zIndex: 10,
-              boxShadow: "2px 2px 5px rgba(0,0,0,0.3)"
-            }}
-          >
-            {entity.name}
-          </div>
-        ))}
+        {
+          entities.map((entity) => (
+            <div
+              key={entity.id}
+              onMouseDown={(e) => startDrag(e, entity.id, "entity")}
+              onDoubleClick={() =>
+                handleRename(entity.id, "entity", entity.name)
+              }
+              onContextMenu={(e) => handleContextMenu(e, entity.id, "entity")}
+              onClick={(e) => handleEntityClickForRelation(entity.id, e)}
+              style={{
+                position: "absolute",
+                left: entity.x,
+                top: entity.y,
+                width: ENTITY_WIDTH,
+                height: ENTITY_HEIGHT,
+                backgroundColor: "lightgreen",
+                border: "1px solid black",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                cursor: "grab",
+                zIndex: 10,
+                boxShadow: "2px 2px 5px rgba(0,0,0,0.3)"
+              }}
+            >
+              {entity.name}
+            </div>
+          ))
+        }
 
         {/* קשרים (מעויינים) */}
-        {relationNodes.map((rel) => (
-          <div
-            key={rel.id}
-            onMouseDown={(e) => startDrag(e, rel.id, "relation")}
-            onClick={(e) => handleRelationNodeClick(rel.id, e)}
-            onDoubleClick={() =>
-              handleRenameRelationNode(rel.id, rel.name)
-            }
-            onContextMenu={(e) => handleContextMenu(e, rel.id, "relation")}
-            style={{
-              position: "absolute",
-              left: rel.x,
-              top: rel.y,
-              width: RELATION_SIZE,
-              height: RELATION_SIZE,
-              backgroundColor:
-                activeRelationId === rel.id ? "#ffecb3" : "#ffd966",
-              border:
-                activeRelationId === rel.id
-                  ? "2px solid orange"
-                  : "1px solid black",
-              transform: "rotate(45deg)",
-              cursor: "grab",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              boxSizing: "border-box",
-              zIndex: 10,
-              boxShadow: "2px 2px 5px rgba(0,0,0,0.3)"
-            }}
-          >
-            <span
+        {
+          relationNodes.map((rel) => (
+            <div
+              key={rel.id}
+              onMouseDown={(e) => startDrag(e, rel.id, "relation")}
+              onClick={(e) => handleRelationNodeClick(rel.id, e)}
+              onDoubleClick={() =>
+                handleRenameRelationNode(rel.id, rel.name)
+              }
+              onContextMenu={(e) => handleContextMenu(e, rel.id, "relation")}
               style={{
-                transform: "rotate(-45deg)",
-                fontSize: "10px",
-                textAlign: "center",
-                maxWidth: "60px",
-                pointerEvents: "none",
+                position: "absolute",
+                left: rel.x,
+                top: rel.y,
+                width: RELATION_SIZE,
+                height: RELATION_SIZE,
+                backgroundColor:
+                  activeRelationId === rel.id ? "#ffecb3" : "#ffd966",
+                border:
+                  activeRelationId === rel.id
+                    ? "2px solid orange"
+                    : "1px solid black",
+                transform: "rotate(45deg)",
+                cursor: "grab",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                boxSizing: "border-box",
+                zIndex: 10,
+                boxShadow: "2px 2px 5px rgba(0,0,0,0.3)"
               }}
             >
-              {rel.name}
-            </span>
-          </div>
-        ))}
+              <span
+                style={{
+                  transform: "rotate(-45deg)",
+                  fontSize: "10px",
+                  textAlign: "center",
+                  maxWidth: "60px",
+                  pointerEvents: "none",
+                }}
+              >
+                {rel.name}
+              </span>
+            </div>
+          ))
+        }
 
         {/* תפריט הקשר לישות */}
-        {contextMenu && (
-          <div
-            style={{
-              position: "absolute",
-              top: contextMenu.y,
-              left: contextMenu.x,
-              backgroundColor: "white",
-              border: "1px solid #ccc",
-              boxShadow: "2px 2px 5px rgba(0,0,0,0.2)",
-              zIndex: 1000,
-              display: "flex",
-              flexDirection: "column",
-            }}
-          >
-            <button
-              onClick={handleAddAttribute}
+        {
+          contextMenu && (
+            <div
               style={{
-                padding: "5px 10px",
-                cursor: "pointer",
-                border: "none",
-                background: "transparent",
-                textAlign: "left",
+                position: "absolute",
+                top: contextMenu.y,
+                left: contextMenu.x,
+                backgroundColor: "white",
+                border: "1px solid #ccc",
+                boxShadow: "2px 2px 5px rgba(0,0,0,0.2)",
+                zIndex: 1000,
+                display: "flex",
+                flexDirection: "column",
               }}
             >
-              הוסף תכונה
-            </button>
-            <button
-              onClick={() => {
-                if (contextMenu.targetType === "entity") {
-                  const ent = entities.find((e) => e.id === contextMenu.targetId);
-                  if (ent) handleRename(ent.id, "entity", ent.name);
-                } else if (contextMenu.targetType === "relation") {
-                  const rel = relationNodes.find(
-                    (r) => r.id === contextMenu.targetId
-                  );
-                  if (rel) handleRenameRelationNode(rel.id, rel.name);
-                }
-                setContextMenu(null);
-              }}
-              style={{
-                padding: "5px 10px",
-                cursor: "pointer",
-                border: "none",
-                background: "transparent",
-                textAlign: "left",
-              }}
-            >
-              שנה שם
-            </button>
-
-            {/* Disconnect Options for Relations */}
-            {contextMenu.targetType === "relation" && (
-              <>
-                <hr style={{ margin: "2px 0" }} />
-                <div style={{ padding: "5px 10px", fontWeight: "bold", fontSize: "12px", color: "#666" }}>Disconnect:</div>
-                {relationLinks
-                  .filter(link => link.relation_id === contextMenu.targetId)
-                  .map(link => {
-                    const ent = entities.find(e => e.id === link.entity_id);
-                    if (!ent) return null;
-                    return (
-                      <button
-                        key={link.entity_id}
-                        onClick={() => handleDisconnect(contextMenu.targetId, link.entity_id)}
-                        style={{
-                          padding: "5px 10px",
-                          cursor: "pointer",
-                          border: "none",
-                          background: "transparent",
-                          textAlign: "left",
-                          color: "red"
-                        }}
-                      >
-                        {ent.name}
-                      </button>
+              <button
+                onClick={handleAddAttribute}
+                style={{
+                  padding: "5px 10px",
+                  cursor: "pointer",
+                  border: "none",
+                  background: "transparent",
+                  textAlign: "left",
+                }}
+              >
+                הוסף תכונה
+              </button>
+              <button
+                onClick={() => {
+                  if (contextMenu.targetType === "entity") {
+                    const ent = entities.find((e) => e.id === contextMenu.targetId);
+                    if (ent) handleRename(ent.id, "entity", ent.name);
+                  } else if (contextMenu.targetType === "relation") {
+                    const rel = relationNodes.find(
+                      (r) => r.id === contextMenu.targetId
                     );
-                  })
-                }
-              </>
-            )}
+                    if (rel) handleRenameRelationNode(rel.id, rel.name);
+                  }
+                  setContextMenu(null);
+                }}
+                style={{
+                  padding: "5px 10px",
+                  cursor: "pointer",
+                  border: "none",
+                  background: "transparent",
+                  textAlign: "left",
+                }}
+              >
+                שנה שם
+              </button>
 
-            <button
-              onClick={() => setContextMenu(null)}
-              style={{
-                padding: "5px 10px",
-                cursor: "pointer",
-                border: "none",
-                background: "transparent",
-                textAlign: "left",
-                borderTop: "1px solid #eee",
-              }}
-            >
-              Cancel
-            </button>
-          </div>
-        )}
-      </div>
-    </div>
+              {/* Disconnect Options for Relations */}
+              {contextMenu.targetType === "relation" && (
+                <>
+                  <hr style={{ margin: "2px 0" }} />
+                  <div style={{ padding: "5px 10px", fontWeight: "bold", fontSize: "12px", color: "#666" }}>Disconnect:</div>
+                  {relationLinks
+                    .filter(link => link.relation_id === contextMenu.targetId)
+                    .map(link => {
+                      const ent = entities.find(e => e.id === link.entity_id);
+                      if (!ent) return null;
+                      return (
+                        <button
+                          key={link.entity_id}
+                          onClick={() => handleDisconnect(contextMenu.targetId, link.entity_id)}
+                          style={{
+                            padding: "5px 10px",
+                            cursor: "pointer",
+                            border: "none",
+                            background: "transparent",
+                            textAlign: "left",
+                            color: "red"
+                          }}
+                        >
+                          {ent.name}
+                        </button>
+                      );
+                    })
+                  }
+                </>
+              )}
+
+              <button
+                onClick={() => setContextMenu(null)}
+                style={{
+                  padding: "5px 10px",
+                  cursor: "pointer",
+                  border: "none",
+                  background: "transparent",
+                  textAlign: "left",
+                  borderTop: "1px solid #eee",
+                }}
+              >
+                Cancel
+              </button>
+            </div>
+          )
+        }
+      </div >
+    </div >
   );
 }
