@@ -97,7 +97,7 @@ export default function Canvas() {
   // ===== גרירה מהסרגל לקנבס =====
   const handleDrop = (e) => {
     e.preventDefault();
-    const data = e.dataTransfer.getData("symbol");
+    const data = e.dataTransfer.getData("text/plain");
     if (!data) return;
 
     const symbol = JSON.parse(data);
@@ -116,9 +116,9 @@ export default function Canvas() {
           setEntities((prev) => [...prev, res.data]);
         })
         .catch((err) => console.log(err));
-    } else if (type === "relation") {
-      const name = generateUniqueName("Relation", relationNodes);
-      const newNode = { name, x, y };
+    } else if (type === "relation" || type === "inheritance") {
+      const name = generateUniqueName(type === "inheritance" ? "Inheritance" : "Relation", relationNodes);
+      const newNode = { name, x, y, type: type === "inheritance" ? "inheritance" : "relation" };
       axios
         .post("http://localhost:8000/relation-nodes", newNode)
         .then((res) => {
@@ -128,10 +128,42 @@ export default function Canvas() {
     }
   };
 
-  const handleDragOver = (e) => e.preventDefault();
+  // ===== לחיצה על סמל בסרגל (Click to Add) =====
+  const handleToolbarClick = (type) => {
+    // Add to center of canvas approx (or random offset)
+    const x = 50 + Math.random() * 50;
+    const y = 50 + Math.random() * 50;
+
+    if (type === "entity") {
+      const name = generateUniqueName("Entity", entities);
+      const newEntity = { name, x, y };
+      axios.post("http://localhost:8000/entities", newEntity)
+        .then(res => setEntities(prev => [...prev, res.data]))
+        .catch(console.error);
+    } else if (type === "relation" || type === "inheritance") {
+      const name = generateUniqueName(type === "inheritance" ? "Inheritance" : "Relation", relationNodes);
+      const newNode = { name, x, y, type: type === "inheritance" ? "inheritance" : "relation" };
+      axios.post("http://localhost:8000/relation-nodes", newNode)
+        .then(res => setRelationNodes(prev => [...prev, res.data]))
+        .catch(console.error);
+    }
+  };
+
+  const handleDragOver = (e) => {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+    // console.log("Drag Over"); 
+  };
+
+  const handleDragEnter = (e) => {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+    console.log("Drag Enter");
+  };
 
   // ===== גרירה בתוך הקנבס =====
   const startDrag = (e, id, type) => {
+    console.log("Start Drag Internal", id, type);
     e.stopPropagation();
     setDraggingId(id);
     setDraggingType(type);
@@ -418,7 +450,32 @@ export default function Canvas() {
     }
   };
 
-  // ===== שינוי שם קשר (מעויין) =====
+  // ===== Toggle Weak Entity =====
+  const handleToggleWeakEntity = (entity) => {
+    const updatedEntity = { ...entity, is_weak: !entity.is_weak };
+    setEntities((prev) =>
+      prev.map((e) => (e.id === entity.id ? updatedEntity : e))
+    );
+    axios
+      .put(`http://localhost:8000/entities/${entity.id}`, updatedEntity)
+      .catch(console.error);
+  };
+
+  // ===== Toggle Weak Relation =====
+  const handleToggleWeakRelation = (node) => {
+    // Inheritance doesn't support weak styling usually, but relations do
+    if (node.type === 'inheritance') return;
+
+    const updatedNode = { ...node, is_weak: !node.is_weak };
+    setRelationNodes((prev) =>
+      prev.map((n) => (n.id === node.id ? updatedNode : n))
+    );
+    axios
+      .put(`http://localhost:8000/relation-nodes/${node.id}`, updatedNode)
+      .catch(console.error);
+  };
+
+  // ===== שינוי שם קשר (מעויין) - Moved to Context Menu Only =====
   const handleRenameRelationNode = (id, currentName) => {
     const name = prompt("Enter relation name:", currentName);
     if (!name || name === currentName) return;
@@ -441,7 +498,15 @@ export default function Canvas() {
   };
 
   // ===== סימון מפתח (דאבל קליק על תכונה) =====
+  // ===== סימון מפתח (דאבל קליק על תכונה) =====
   const handleToggleKey = (attr) => {
+    // Check if parent is a relation
+    const parentIsRelation = relationNodes.some(r => r.id === attr.entity_id);
+    if (parentIsRelation) {
+      alert("Cannot add Key attribute to a Relation!");
+      return;
+    }
+
     const updatedAttr = { ...attr, is_key: !attr.is_key };
     setAttributes((prev) =>
       prev.map((a) => (a.id === attr.id ? updatedAttr : a))
@@ -460,6 +525,16 @@ export default function Canvas() {
   const handleEntityClickForRelation = (entityId, e) => {
     if (e) e.stopPropagation();
     if (!activeRelationId) return;
+
+    // Check for existing link to prevent duplicates
+    const existingLink = relationLinks.find(
+      (l) => l.relation_id === activeRelationId && l.entity_id === entityId
+    );
+    if (existingLink) {
+      alert("Link already exists!");
+      setActiveRelationId(null);
+      return;
+    }
 
     axios
       .post("http://localhost:8000/relation-links", {
@@ -499,6 +574,9 @@ export default function Canvas() {
   // ===== קווים: ישות/קשר ↔ Attribute =====
   const renderAttributeLines = () => {
     return attributes.map((attr) => {
+      // Hide inherited attributes
+      if (attr.origin_entity_id) return null;
+
       // Find parent (Entity OR Relation)
       let parent = entities.find((e) => e.id === attr.entity_id);
       let isRelation = false;
@@ -529,21 +607,48 @@ export default function Canvas() {
     });
   };
 
-  // ===== לחיצה על קו - החלפת סוג החץ =====
-  const handleEdgeClick = (e, linkId) => {
+  // ===== לחיצה על קו - החלפת סוג החץ / אבא-בן =====
+  const handleEdgeClick = (e, link) => {
     e.stopPropagation();
-    const currentType = edgeTypes[linkId] || 'line';
+
+    // If it's connected to an Inheritance Triangle, toggle Parent/Child (dashed/solid)
+    const rel = relationNodes.find(r => r.id === link.relation_id);
+    if (rel && rel.type === 'inheritance') {
+      const currentType = link.link_type || 'solid';
+      const newType = currentType === 'solid' ? 'dashed' : 'solid';
+
+      // Constraint: Only ONE parent (dashed) allowed per inheritance triangle
+      if (newType === 'dashed') {
+        const existingParent = relationLinks.find(l => l.relation_id === rel.id && l.link_type === 'dashed');
+        if (existingParent) {
+          alert("Inheritance can only have one parent!");
+          return;
+        }
+      }
+
+      // Optimistic update
+      const updatedLink = { ...link, link_type: newType };
+      setRelationLinks(prev => prev.map(l => l.id === link.id ? updatedLink : l));
+
+      // Send to backend
+      axios.put(`http://localhost:8000/relation-links/${link.id}`, updatedLink)
+        .catch(err => console.error("Error updating link type:", err));
+      return;
+    }
+
+    // Normal relation: Toggle arrow types
+    const currentType = edgeTypes[link.id] || 'line';
     const types = ['line', 'triangle', 'circle'];
     const currentIndex = types.indexOf(currentType);
     const nextType = types[(currentIndex + 1) % types.length];
 
     setEdgeTypes(prev => ({
       ...prev,
-      [linkId]: nextType
+      [link.id]: nextType
     }));
   };
 
-  // ===== קווים: מעויין ↔ ישות =====
+  // ===== קווים: מעויין/משולש ↔ ישות =====
   const renderRelationLines = () => {
     return relationLinks.map((link) => {
       const rel = relationNodes.find((r) => r.id === link.relation_id);
@@ -578,23 +683,7 @@ export default function Canvas() {
       const y2 = entCenterY + t * dy;
 
       const edgeType = edgeTypes[link.id] || 'line';
-
-      console.log(`Rendering link ${link.id}: type = ${edgeType}`);
-
-      // קו בסיסי
-      const line = (
-        <line
-          key={`rel-line-${link.id}`}
-          x1={x1}
-          y1={y1}
-          x2={x2}
-          y2={y2}
-          stroke="white"
-          strokeWidth="2"
-          style={{ cursor: 'pointer', pointerEvents: 'auto' }}
-          onClick={(e) => handleEdgeClick(e, link.id)}
-        />
-      );
+      const isDashed = link.link_type === 'dashed';
 
       return (
         <line
@@ -603,22 +692,21 @@ export default function Canvas() {
           y1={y1}
           x2={x2}
           y2={y2}
-          stroke="white"
+          stroke="black"
           strokeWidth="2"
+          strokeDasharray={isDashed ? "10,5" : "none"}
           markerEnd={
             edgeType === 'triangle' ? 'url(#triangle)' :
               edgeType === 'circle' ? 'url(#circle)' :
                 'none'
           }
           style={{ cursor: 'pointer', pointerEvents: 'auto' }}
-          onClick={(e) => {
+          onDoubleClick={(e) => {
             e.stopPropagation();
-            handleEdgeClick(e, link.id);
+            handleEdgeClick(e, link);
           }}
         />
       );
-
-
     });
   };
 
@@ -641,7 +729,10 @@ export default function Canvas() {
   };
 
   return (
-    <div onClick={() => setContextMenu(null)}>
+    <div
+      onClick={() => setContextMenu(null)}
+      style={{ display: "flex", flexDirection: "column", height: "100%", width: "100%" }}
+    >
       {/* סרגל */}
       <div
         style={{
@@ -653,50 +744,74 @@ export default function Canvas() {
       >
         {/* ישות */}
         <div
-          draggable
-          onDragStart={(e) =>
-            e.dataTransfer.setData(
-              "symbol",
-              JSON.stringify({ type: "entity", name: "Entity" })
-            )
-          }
+          draggable={true}
+          onDragStart={(e) => {
+            e.stopPropagation();
+            e.dataTransfer.setData("text/plain", JSON.stringify({ type: "entity", name: "Entity" }));
+            e.dataTransfer.effectAllowed = "copy";
+          }}
+          onClick={() => handleToolbarClick("entity")}
           style={{
             width: 100,
             height: 40,
             backgroundColor: "lightgreen",
             textAlign: "center",
             lineHeight: "40px",
-            cursor: "grab",
-            userSelect: "none",
+            cursor: "pointer", // Changed to pointer to indicate clickable
+            userSelect: "none", // Restored
             marginRight: "10px",
             border: "1px solid #999"
           }}
         >
-          Entity
+          Entity (Click/Drag)
         </div>
 
         {/* קשר (מעויין) */}
         <div
-          draggable
-          onDragStart={(e) =>
-            e.dataTransfer.setData(
-              "symbol",
-              JSON.stringify({ type: "relation", name: "Relation" })
-            )
-          }
+          draggable={true}
+          onDragStart={(e) => {
+            e.stopPropagation();
+            e.dataTransfer.setData("text/plain", JSON.stringify({ type: "relation", name: "Relation" }));
+            e.dataTransfer.effectAllowed = "copy";
+          }}
+          onClick={() => handleToolbarClick("relation")}
           style={{
             width: 100,
             height: 40,
             backgroundColor: "#ffd966",
             textAlign: "center",
             lineHeight: "40px",
-            cursor: "grab",
+            cursor: "pointer",
             userSelect: "none",
             marginRight: "10px",
             border: "1px solid #999"
           }}
         >
-          Relation
+          Relation (Click/Drag)
+        </div>
+
+        {/* ירושה (משולש) */}
+        <div
+          draggable={true}
+          onDragStart={(e) => {
+            e.stopPropagation();
+            e.dataTransfer.setData("text/plain", JSON.stringify({ type: "inheritance", name: "Inheritance" }));
+            e.dataTransfer.effectAllowed = "copy";
+          }}
+          onClick={() => handleToolbarClick("inheritance")}
+          style={{
+            width: 100,
+            height: 40,
+            backgroundColor: "#a4c2f4",
+            textAlign: "center",
+            lineHeight: "40px",
+            cursor: "pointer",
+            userSelect: "none",
+            marginRight: "10px",
+            border: "1px solid #999"
+          }}
+        >
+          Inheritance (Click/Drag)
         </div>
 
         {/* ניקוי לוח */}
@@ -713,16 +828,17 @@ export default function Canvas() {
         className="canvas-container"
         onDrop={handleDrop}
         onDragOver={handleDragOver}
+        onDragEnter={handleDragEnter}
         onMouseMove={handleMouseMove}
         onMouseUp={handleMouseUp}
         style={{
-          border: "2px solid black",
-          height: "500px",
+          border: "2px solid #ccc",
+          flex: 1, // Full height
           margin: "10px",
           position: "relative",
           userSelect: "none",
           overflow: "hidden",
-          backgroundColor: "#222",
+          backgroundColor: "#f4f4f4", // Light background
         }}
       >
         {/* SVG – כל הקווים */}
@@ -745,7 +861,7 @@ export default function Canvas() {
               refY="6"
               orient="auto"
             >
-              <path d="M0,0 L0,12 L12,6 z" fill="white" />
+              <path d="M0,0 L0,12 L12,6 z" fill="black" />
             </marker>
             <marker
               id="circle"
@@ -756,7 +872,7 @@ export default function Canvas() {
               orient="auto"
             >
               <path d="M0,0 A6,6 0 0,1 0,12 Z" fill="#222" stroke="none" />
-              <path d="M0,0 A6,6 0 0,1 0,12" fill="none" stroke="white" strokeWidth="2" />
+              <path d="M0,0 A6,6 0 0,1 0,12" fill="none" stroke="black" strokeWidth="2" />
             </marker>
           </defs>
           <g style={{ pointerEvents: "auto" }}>
@@ -767,40 +883,45 @@ export default function Canvas() {
 
         {/* תכונות */}
         {
-          attributes.map((attr) => (
-            <div
-              key={attr.id}
-              onMouseDown={(e) => startDrag(e, attr.id, "attribute")}
-              onDoubleClick={(e) => {
-                e.stopPropagation();
-                handleToggleKey(attr);
-              }}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                handleRename(attr.id, "attribute", attr.name);
-              }}
-              style={{
-                position: "absolute",
-                left: attr.x,
-                top: attr.y,
-                width: ATTR_WIDTH,
-                height: ATTR_HEIGHT,
-                borderRadius: "50%", // Ellipse shape
-                border: "1px solid black",
-                backgroundColor: "white",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                cursor: "grab",
-                textDecoration: attr.is_key ? "underline" : "none",
-                fontSize: "12px",
-                zIndex: 15,
-                boxShadow: "1px 1px 3px rgba(0,0,0,0.3)"
-              }}
-            >
-              {attr.name}
-            </div>
-          ))
+          attributes.map((attr) => {
+            // Hide inherited attributes
+            if (attr.origin_entity_id) return null;
+
+            return (
+              <div
+                key={attr.id}
+                onMouseDown={(e) => startDrag(e, attr.id, "attribute")}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  handleToggleKey(attr);
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  handleRename(attr.id, "attribute", attr.name);
+                }}
+                style={{
+                  position: "absolute",
+                  left: attr.x,
+                  top: attr.y,
+                  width: ATTR_WIDTH,
+                  height: ATTR_HEIGHT,
+                  borderRadius: "50%", // Ellipse shape
+                  border: "1px solid black",
+                  backgroundColor: "white",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  cursor: "grab",
+                  textDecoration: attr.is_key ? "underline" : "none",
+                  fontSize: "12px",
+                  zIndex: 15,
+                  boxShadow: "1px 1px 3px rgba(0,0,0,0.3)"
+                }}
+              >
+                {attr.name}
+              </div>
+            );
+          })
         }
 
         {/* ישויות */}
@@ -809,9 +930,10 @@ export default function Canvas() {
             <div
               key={entity.id}
               onMouseDown={(e) => startDrag(e, entity.id, "entity")}
-              onDoubleClick={() =>
-                handleRename(entity.id, "entity", entity.name)
-              }
+              onDoubleClick={(e) => {
+                e.stopPropagation();
+                handleToggleWeakEntity(entity);
+              }}
               onContextMenu={(e) => handleContextMenu(e, entity.id, "entity")}
               onClick={(e) => handleEntityClickForRelation(entity.id, e)}
               style={{
@@ -821,7 +943,7 @@ export default function Canvas() {
                 width: ENTITY_WIDTH,
                 height: ENTITY_HEIGHT,
                 backgroundColor: "lightgreen",
-                border: "1px solid black",
+                border: entity.is_weak ? "3px double black" : "1px solid black",
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
@@ -835,53 +957,80 @@ export default function Canvas() {
           ))
         }
 
-        {/* קשרים (מעויינים) */}
-        {
-          relationNodes.map((rel) => (
-            <div
-              key={rel.id}
-              onMouseDown={(e) => startDrag(e, rel.id, "relation")}
-              onClick={(e) => handleRelationNodeClick(rel.id, e)}
-              onDoubleClick={() =>
-                handleRenameRelationNode(rel.id, rel.name)
-              }
-              onContextMenu={(e) => handleContextMenu(e, rel.id, "relation")}
-              style={{
-                position: "absolute",
-                left: rel.x,
-                top: rel.y,
-                width: RELATION_SIZE,
-                height: RELATION_SIZE,
-                backgroundColor:
-                  activeRelationId === rel.id ? "#ffecb3" : "#ffd966",
-                border:
-                  activeRelationId === rel.id
-                    ? "2px solid orange"
-                    : "1px solid black",
-                transform: "rotate(45deg)",
-                cursor: "grab",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                boxSizing: "border-box",
-                zIndex: 10,
-                boxShadow: "2px 2px 5px rgba(0,0,0,0.3)"
-              }}
-            >
-              <span
+        {/* קשרים (מעויינים / משולשים) */}
+        {relationNodes.map((node) => (
+          <div
+            key={node.id}
+            onMouseDown={(e) => startDrag(e, node.id, "relation")}
+            onClick={(e) => handleRelationNodeClick(node.id, e)}
+            onContextMenu={(e) => handleContextMenu(e, node.id, "relation")}
+            style={{
+              position: "absolute",
+              left: node.x,
+              top: node.y,
+              width: RELATION_SIZE,
+              height: RELATION_SIZE,
+              cursor: "grab",
+              zIndex: 10,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+            }}
+          >
+            {node.type === 'inheritance' ? (
+              // משולש
+              <div style={{ position: 'relative', width: '100%', height: '100%' }}>
+                <svg width={RELATION_SIZE} height={RELATION_SIZE} viewBox="0 0 100 100" style={{ overflow: 'visible' }}>
+                  <polygon points="50,0 100,100 0,100" fill="#a4c2f4" stroke="black" strokeWidth="2" />
+                </svg>
+                <div style={{
+                  position: 'absolute',
+                  top: '110%',
+                  left: '50%',
+                  transform: 'translateX(-50%)',
+                  fontSize: '12px',
+                  whiteSpace: 'nowrap'
+                }}>
+                  {node.name}
+                </div>
+              </div>
+            ) : (
+              // מעויין
+              <div
                 style={{
-                  transform: "rotate(-45deg)",
-                  fontSize: "10px",
-                  textAlign: "center",
-                  maxWidth: "60px",
-                  pointerEvents: "none",
+                  width: "100%",
+                  height: "100%",
+                  backgroundColor: activeRelationId === node.id ? "#ffecb3" : "#ffd966",
+                  transform: "rotate(45deg)",
+                  border: activeRelationId === node.id
+                    ? "2px solid orange"
+                    : node.is_weak ? "3px double black" : "2px solid black",
+                  boxShadow: activeRelationId === node.id ? "0 0 10px blue" : "none",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  handleToggleWeakRelation(node);
                 }}
               >
-                {rel.name}
-              </span>
-            </div>
-          ))
-        }
+                <div
+                  style={{
+                    transform: "rotate(-45deg)",
+                    textAlign: "center",
+                    fontSize: "12px",
+                    width: "100%",
+                    overflow: "hidden",
+                    wordWrap: "break-word",
+                  }}
+                >
+                  {node.name}
+                </div>
+              </div>
+            )}
+          </div>
+        ))}
 
         {/* תפריט הקשר לישות */}
         {
@@ -899,18 +1048,29 @@ export default function Canvas() {
                 flexDirection: "column",
               }}
             >
-              <button
-                onClick={handleAddAttribute}
-                style={{
-                  padding: "5px 10px",
-                  cursor: "pointer",
-                  border: "none",
-                  background: "transparent",
-                  textAlign: "left",
-                }}
-              >
-                הוסף תכונה
-              </button>
+              {/* Only show "Add Attribute" if NOT Inheritance */
+                (() => {
+                  if (contextMenu.targetType === "entity") return true;
+                  if (contextMenu.targetType === "relation") {
+                    const node = relationNodes.find(r => r.id === contextMenu.targetId);
+                    return node && node.type !== "inheritance";
+                  }
+                  return false;
+                })() && (
+                  <button
+                    onClick={handleAddAttribute}
+                    style={{
+                      padding: "5px 10px",
+                      cursor: "pointer",
+                      border: "none",
+                      background: "transparent",
+                      textAlign: "left",
+                    }}
+                  >
+                    הוסף תכונה
+                  </button>
+                )
+              }
               <button
                 onClick={() => {
                   if (contextMenu.targetType === "entity") {

@@ -4,6 +4,7 @@ export default function Toolbar() {
   const symbols = [
     { type: "entity", name: "Entity" },
     { type: "relation", name: "Relation" },
+    { type: "inheritance", name: "Inheritance" },
     { type: "attribute", name: "Attribute" },
   ];
 

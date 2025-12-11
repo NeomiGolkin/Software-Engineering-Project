@@ -38,6 +38,7 @@ app.add_middleware(
 class Entity(BaseModel):
     id: str | None = None
     name: str
+    is_weak: bool = False
     x: float
     y: float
 
@@ -47,6 +48,7 @@ class Attribute(BaseModel):
     entity_id: str
     name: str
     is_key: bool = False
+    origin_entity_id: str | None = None  # Track inheritance source
     x: float
     y: float
 
@@ -55,12 +57,14 @@ class Relation(BaseModel):
     """
     המעויין עצמו - קשר ERD על הקנבס
     Strict Schema:
-    id, name, x, y, connected_entities_count, migrated_attributes, connected_entity_ids
+    id, name, x, y, type, is_weak, connected_entities_count, migrated_attributes, connected_entity_ids
     """
     id: str | None = None
     name: str
     x: float
     y: float
+    type: str = "relation"  # 'relation' or 'inheritance'
+    is_weak: bool = False
     connected_entities_count: int = 0
     migrated_attributes: List[Dict[str, Any]] = [] # JSON/Array of migrated keys
     connected_entity_ids: List[str] = [] # List of connected entity IDs
@@ -73,6 +77,7 @@ class RelationLink(BaseModel):
     id: str | None = None
     relation_id: str
     entity_id: str
+    link_type: str = "solid"  # 'solid' (child/normal) or 'dashed' (parent)
 
 
 # ====================
@@ -141,6 +146,155 @@ def recalculate_migrated_attributes(relation_id: str):
 
 
 # ====================
+# Helper: Sync Inheritance (Parent -> Child Keys)
+# ====================
+def sync_inheritance(relation_id: str):
+    """
+    Handles logic for Inheritance Triangles.
+    1. Identify Parent (link_type='dashed').
+    2. Identify Children (link_type='solid').
+    3. Copy Parent's PKs to Children as FKs (with origin_entity_id).
+    """
+    print(f"--- [DEBUG] Syncing Inheritance for Node {relation_id} ---")
+    try:
+        # 1. Check if this is an inheritance node
+        rel_res = supabase.table("relations").select("type").eq("id", relation_id).execute()
+        if not rel_res.data or rel_res.data[0]["type"] != "inheritance":
+            return
+
+        # 2. Get all links
+        links_res = supabase.table("relation_links").select("*").eq("relation_id", relation_id).execute()
+        links = links_res.data or []
+
+        parent_links = [l for l in links if l["link_type"] == "dashed"]
+        child_links = [l for l in links if l["link_type"] == "solid"]
+
+        if not parent_links:
+            # If no parent in THIS relation, we still need to run cleanup for all children
+            # because they might have orphaned attributes from this previous parent.
+            for link in links:
+                if link["link_type"] == "solid":
+                   cleanup_orphaned_attributes(link["entity_id"])
+            return
+
+        # We assume ONE parent for now (single inheritance per triangle)
+        if len(parent_links) != 1:
+            print("--- [LOG] Inheritance requires exactly one parent (dashed line) ---")
+            return
+
+        parent_id = parent_links[0]["entity_id"]
+        
+        # 3. Get Parent's Keys
+        parent_keys_res = supabase.table("attributes").select("*").eq("entity_id", parent_id).eq("is_key", True).execute()
+        parent_keys = parent_keys_res.data or []
+
+        # 4. Propagate to Children (Full Sync: Insert Missing, Delete Orphans)
+        for child_link in child_links:
+            child_id = child_link["entity_id"]
+            
+            # A. Get current state
+            parent_key_names = {pk["name"] for pk in parent_keys}
+            
+            # Get child's inherited attributes FROM THIS PARENT
+            child_inherited_res = supabase.table("attributes").select("*").eq("entity_id", child_id).eq("origin_entity_id", parent_id).execute()
+            child_inherited = child_inherited_res.data or []
+            child_inherited_names = {a["name"] for a in child_inherited}
+
+            # B. Calculate Diff
+            to_insert = parent_key_names - child_inherited_names
+            to_delete = child_inherited_names - parent_key_names
+
+            # C. Execute Deletes (Handles Rename Old & Delete)
+            for name in to_delete:
+                print(f"--- [LOG] Removing outdated inherited attribute {name} from {child_id} ---")
+                supabase.table("attributes").delete().eq("entity_id", child_id).eq("origin_entity_id", parent_id).eq("name", name).execute()
+
+            # D. Execute Inserts (Handles Rename New & Create)
+            for name in to_insert:
+                print(f"--- [LOG] Inheriting {name} from {parent_id} to {child_id} ---")
+                supabase.table("attributes").insert({
+                    "entity_id": child_id,
+                    "name": name,
+                    "is_key": True,
+                    "origin_entity_id": parent_id,
+                    "x": 0,
+                    "y": 0
+                }).execute()
+
+            # E. Recursive Propagate
+            # If we made changes (insert or delete), we must trigger sync for any relations where THIS child is a parent.
+            if to_insert or to_delete:
+                print(f"--- [LOG] Triggering recursive sync for child {child_id} ---")
+                # Find relations where child_id is connected as dashed
+                child_as_parent_links = supabase.table("relation_links").select("relation_id").eq("entity_id", child_id).eq("link_type", "dashed").execute()
+                for l in (child_as_parent_links.data or []):
+                    sync_inheritance(l["relation_id"]) # Recursion
+
+            # F. Global Cleanup (Safety net)
+            cleanup_orphaned_attributes(child_id)
+
+    except Exception as e:
+        print(f"--- [LOG] Error syncing inheritance: {e} ---")
+
+
+def cleanup_orphaned_attributes(child_id: str):
+    """
+    Checks all inherited attributes of the child.
+    If the 'origin_entity_id' is no longer a valid parent (via ANY inheritance triangle),
+    delete the attribute.
+    """
+    print(f"--- [DEBUG] Cleaning up orphans for {child_id} ---")
+    try:
+        # Get inherited attributes
+        attrs_res = supabase.table("attributes").select("*").eq("entity_id", child_id).not_.is_("origin_entity_id", "null").execute()
+        inherited_attrs = attrs_res.data or []
+
+        for attr in inherited_attrs:
+            origin_id = attr["origin_entity_id"]
+            
+            # Check if there is a valid path from origin_id to child_id
+            # Path exists if: 
+            # Exists Relation R where R.type='inheritance' 
+            # AND R has link(entity_id=origin_id, link_type='dashed')
+            # AND R has link(entity_id=child_id, link_type='solid')
+            
+            # We can query all links involving the child and inheritance
+            # This might be more efficient than querying for every attribute if they share origins.
+            
+            # 1. Get all inheritance relations this child is connected to as 'solid'
+            my_links = supabase.table("relation_links").select("relation_id").eq("entity_id", child_id).eq("link_type", "solid").execute()
+            my_relation_ids = [l["relation_id"] for l in (my_links.data or [])]
+            
+            if not my_relation_ids:
+                # No inheritance relations at all -> delete all inherited
+                print(f"--- [LOG] Removing orphaned attribute {attr['name']} (no inheritance context) ---")
+                supabase.table("attributes").delete().eq("id", attr["id"]).execute()
+                continue
+
+            # 2. Check if any of these relations has the origin as 'dashed'
+            # (We could optimize this query, but loop is okay for small scale)
+            is_valid_parent = False
+            for r_id in my_relation_ids:
+                # Check if relation is inheritance
+                rel_info = supabase.table("relations").select("type").eq("id", r_id).execute()
+                if not rel_info.data or rel_info.data[0]["type"] != "inheritance":
+                    continue
+                
+                # Check if origin is connected as dashed
+                parent_check = supabase.table("relation_links").select("*").eq("relation_id", r_id).eq("entity_id", origin_id).eq("link_type", "dashed").execute()
+                if parent_check.data:
+                    is_valid_parent = True
+                    break
+            
+            if not is_valid_parent:
+                print(f"--- [LOG] Removing orphaned attribute {attr['name']} (parent connection broken) ---")
+                supabase.table("attributes").delete().eq("id", attr["id"]).execute()
+
+    except Exception as e:
+        print(f"--- [LOG] Error in cleanup: {e} ---")
+
+
+# ====================
 # Helper: Update Connected Keys for Entity Changes
 # ====================
 def update_connected_relations_for_entity(entity_id: str):
@@ -156,6 +310,7 @@ def update_connected_relations_for_entity(entity_id: str):
         
         for link in links:
             recalculate_migrated_attributes(link["relation_id"])
+            sync_inheritance(link["relation_id"])
             
     except Exception as e:
         print(f"--- [LOG] Error updating connected relations for entity {entity_id}: {e} ---")
@@ -195,11 +350,14 @@ def create_entity(entity: Entity):
     try:
         response = supabase.table("entities").insert({
             "name": entity.name,
+            "is_weak": entity.is_weak,
             "x": entity.x,
             "y": entity.y
         }).execute()
         if not response.data:
             raise HTTPException(status_code=500, detail="Failed to insert entity")
+        
+        # New entity has no attributes, so no inheritance sync needed yet.
         return response.data[0]
     except Exception as e:
         print(f"--- [LOG] CRITICAL ERROR in create_entity: {e} ---")
@@ -210,6 +368,7 @@ def create_entity(entity: Entity):
 def update_entity(entity_id: str, entity: Entity):
     response = supabase.table("entities").update({
         "name": entity.name,
+        "is_weak": entity.is_weak,
         "x": entity.x,
         "y": entity.y
     }).eq("id", entity_id).execute()
@@ -258,7 +417,8 @@ def create_attribute(attribute: Attribute):
         "name": attribute.name,
         "is_key": attribute.is_key,
         "x": attribute.x,
-        "y": attribute.y
+        "y": attribute.y,
+        "origin_entity_id": attribute.origin_entity_id
     }).execute()
     if not response.data:
         raise HTTPException(status_code=500, detail="Failed to insert attribute")
@@ -268,6 +428,14 @@ def create_attribute(attribute: Attribute):
     # If it's a key (or became one), update connected relations
     if attribute.is_key:
         update_connected_relations_for_entity(attribute.entity_id)
+        # Also trigger inheritance sync if this entity is a Parent
+        # We need to find if this entity is connected to any Inheritance node as a Parent
+        # This is expensive to check every time. Ideally we'd know.
+        # For now, let's just check connected links.
+        links_res = supabase.table("relation_links").select("relation_id, link_type").eq("entity_id", attribute.entity_id).execute()
+        for l in (links_res.data or []):
+            if l.get("link_type") == "dashed":
+                sync_inheritance(l["relation_id"])
     
     return created_attr
 
@@ -278,7 +446,8 @@ def update_attribute(attribute_id: str, attribute: Attribute):
         "name": attribute.name,
         "is_key": attribute.is_key,
         "x": attribute.x,
-        "y": attribute.y
+        "y": attribute.y,
+        "origin_entity_id": attribute.origin_entity_id
     }).eq("id", attribute_id).execute()
     if not response.data:
         raise HTTPException(status_code=404, detail="Attribute not found")
@@ -325,6 +494,8 @@ def create_relation(node: Relation):
             "name": node.name,
             "x": node.x,
             "y": node.y,
+            "type": node.type,
+            "is_weak": node.is_weak,
             "connected_entities_count": 0,
             "migrated_attributes": [],
             "connected_entity_ids": []
@@ -347,6 +518,8 @@ def update_relation(relation_id: str, node: Relation):
         "name": node.name,
         "x": node.x,
         "y": node.y,
+        "type": node.type,
+        "is_weak": node.is_weak
     }).eq("id", relation_id).execute()
     
     if not response.data:
@@ -376,6 +549,7 @@ def create_relation_link(link: RelationLink):
     response = supabase.table("relation_links").insert({
         "relation_id": link.relation_id,
         "entity_id": link.entity_id,
+        "link_type": link.link_type
     }).execute()
     if not response.data:
         raise HTTPException(status_code=500, detail="Failed to insert relation link")
@@ -385,6 +559,7 @@ def create_relation_link(link: RelationLink):
     # 2. Update Relation Metadata
     try:
         recalculate_migrated_attributes(link.relation_id)
+        sync_inheritance(link.relation_id)
     except Exception as e:
         print(f"--- [LOG] Error updating relation metadata: {e} ---")
 
@@ -402,10 +577,34 @@ def delete_relation_link_specific(relation_id: str, entity_id: str):
         
         # Recalculate metadata
         recalculate_migrated_attributes(relation_id)
+        sync_inheritance(relation_id)
         
         return {"message": "Link deleted"}
     except Exception as e:
         print(f"--- [LOG] Error deleting relation link: {e} ---")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.put("/relation-links/{link_id}")
+def update_relation_link(link_id: str, link: RelationLink):
+    """
+    Updates a relation link (e.g. changing link_type from solid to dashed).
+    """
+    print(f"--- [LOG] Updating Link {link_id} to type {link.link_type} ---")
+    try:
+        response = supabase.table("relation_links").update({
+            "link_type": link.link_type
+        }).eq("id", link_id).execute()
+        
+        if not response.data:
+            raise HTTPException(status_code=404, detail="Link not found")
+        
+        # Trigger inheritance sync
+        sync_inheritance(link.relation_id)
+
+        return response.data[0]
+    except Exception as e:
+        print(f"--- [LOG] Error updating relation link: {e} ---")
         raise HTTPException(status_code=500, detail=str(e))
 
 
