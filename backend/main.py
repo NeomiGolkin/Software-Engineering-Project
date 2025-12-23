@@ -66,7 +66,7 @@ class Relation(BaseModel):
     type: str = "relation"  # 'relation' or 'inheritance'
     is_weak: bool = False
     connected_entities_count: int = 0
-    migrated_attributes: List[Dict[str, Any]] = [] # JSON/Array of migrated keys
+    migrated_attributes: List[List[Dict[str, Any]]] = [] # List of Lists (Configurations)
     connected_entity_ids: List[str] = [] # List of connected entity IDs
 
 
@@ -77,7 +77,7 @@ class RelationLink(BaseModel):
     id: str | None = None
     relation_id: str
     entity_id: str
-    link_type: str = "solid"  # 'solid' (child/normal) or 'dashed' (parent)
+    link_type: str = "solid"  # 'solid', 'dashed', 'triangle', 'circle'
 
 
 # ====================
@@ -87,11 +87,12 @@ def recalculate_migrated_attributes(relation_id: str):
     """
     Recalculates 'migrated_attributes', 'connected_entities_count', and 'connected_entity_ids' for a relation.
     Optimized to use batch queries.
+    Supports Triangle Arrow Logic (1:N) and Multiple Configurations.
     """
     print(f"--- [DEBUG] Recalculating for Relation {relation_id} ---")
     try:
         # 1. Get all connected entities via links
-        links_res = supabase.table("relation_links").select("entity_id").eq("relation_id", relation_id).execute()
+        links_res = supabase.table("relation_links").select("*").eq("relation_id", relation_id).execute()
         links = links_res.data or []
         
         if not links:
@@ -113,28 +114,65 @@ def recalculate_migrated_attributes(relation_id: str):
         attrs_res = supabase.table("attributes").select("*").in_("entity_id", entity_ids).eq("is_key", True).execute()
         all_keys = attrs_res.data or []
         
-        # 4. Build the migrated list
-        migrated_list = []
-        for ent_id in entity_ids:
-            entity_name = entities_map.get(ent_id)
-            if not entity_name:
-                continue
+        # 4. Identify Link Types
+        triangle_links = [l for l in links if l.get("link_type") == "triangle"]
+        solid_links = [l for l in links if l.get("link_type") != "triangle"] # Treat 'circle' or others as solid/key for now unless specified otherwise
+        
+        print(f"--- [DEBUG] Found {len(triangle_links)} triangle links and {len(solid_links)} solid links ---")
+
+        # Helper to build a configuration
+        def build_config(key_entity_ids: set):
+            config = []
+            for ent_id in entity_ids:
+                entity_name = entities_map.get(ent_id)
+                if not entity_name:
+                    continue
                 
-            # Filter keys for this entity
-            entity_keys = [k for k in all_keys if k["entity_id"] == ent_id]
-            
-            for k in entity_keys:
-                migrated_list.append({
-                    "attribute_name": k["name"],
-                    "source_entity_name": entity_name,
-                    "source_entity_id": ent_id,
-                    "is_key": True
-                })
+                # Filter keys for this entity
+                entity_keys = [k for k in all_keys if k["entity_id"] == ent_id]
+                
+                is_key_source = ent_id in key_entity_ids
+                
+                for k in entity_keys:
+                    config.append({
+                        "attribute_name": k["name"],
+                        "source_entity_name": entity_name,
+                        "source_entity_id": ent_id,
+                        "is_key": is_key_source
+                    })
+            return config
+
+        configurations = []
+        
+        # Logic:
+        # 1. Solid links are ALWAYS keys.
+        # 2. Triangle links:
+        #    - If 0 triangles: Single config (All solids are keys).
+        #    - If 1 triangle: Single config (Solid=Key, Triangle=NotKey).
+        #    - If >1 triangles: Multiple configs. Each triangle gets a turn being a Key?
+        #      User said: "Option A: A is key... Option B: B is key".
+        
+        solid_entity_ids = {l["entity_id"] for l in solid_links}
+        
+        if len(triangle_links) <= 1:
+            # Single Configuration
+            # If 1 triangle, it is NOT a key (so only solids are keys).
+            # If 0 triangles, only solids are keys (which is all of them).
+            config = build_config(solid_entity_ids)
+            configurations.append(config)
+        else:
+            # Multiple Triangles -> Multiple Configurations
+            # For each triangle, generate a config where IT is a key (along with solids)
+            for t_link in triangle_links:
+                current_keys = solid_entity_ids.copy()
+                current_keys.add(t_link["entity_id"])
+                configurations.append(build_config(current_keys))
         
         # 5. Update the relation table
-        print(f"--- [DEBUG] Updating relation {relation_id} with {len(migrated_list)} migrated attributes ---")
+        print(f"--- [DEBUG] Updating relation {relation_id} with {len(configurations)} configurations ---")
+        print(f"--- [DEBUG] Configs: {configurations} ---") # Uncomment for verbose logging
         supabase.table("relations").update({
-            "migrated_attributes": migrated_list,
+            "migrated_attributes": configurations,
             "connected_entities_count": len(links),
             "connected_entity_ids": entity_ids
         }).eq("id", relation_id).execute()
@@ -599,7 +637,9 @@ def update_relation_link(link_id: str, link: RelationLink):
         if not response.data:
             raise HTTPException(status_code=404, detail="Link not found")
         
-        # Trigger inheritance sync
+        print(f"--- [DEBUG] Link {link_id} updated to {link.link_type}. Triggering recalculation... ---")
+        # Trigger updates
+        recalculate_migrated_attributes(link.relation_id)
         sync_inheritance(link.relation_id)
 
         return response.data[0]

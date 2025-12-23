@@ -52,7 +52,16 @@ export default function Canvas() {
 
     axios
       .get("http://localhost:8000/relation-links")
-      .then((res) => setRelationLinks(res.data))
+      .then((res) => {
+        setRelationLinks(res.data);
+        // Sync edge types
+        const types = {};
+        res.data.forEach(link => {
+          // Map backend 'solid' -> 'line', others as is
+          types[link.id] = link.link_type === 'solid' ? 'line' : link.link_type;
+        });
+        setEdgeTypes(types);
+      })
       .catch((err) => console.log(err));
   };
 
@@ -637,15 +646,34 @@ export default function Canvas() {
     }
 
     // Normal relation: Toggle arrow types
-    const currentType = edgeTypes[link.id] || 'line';
-    const types = ['line', 'triangle', 'circle'];
-    const currentIndex = types.indexOf(currentType);
-    const nextType = types[(currentIndex + 1) % types.length];
+    // Cycle: solid -> triangle -> circle -> solid
+    let nextType = 'solid';
+    const current = link.link_type || 'solid';
 
+    if (current === 'solid') nextType = 'triangle';
+    else if (current === 'triangle') nextType = 'circle';
+    else if (current === 'circle') nextType = 'solid';
+
+    console.log(`[Frontend] Toggling link ${link.id} from ${current} to ${nextType}`);
+
+    const updatedLink = { ...link, link_type: nextType };
+
+    // Optimistic Update
+    setRelationLinks(prev => prev.map(l => l.id === link.id ? updatedLink : l));
+
+    // Update local visual state (edgeTypes) to match
+    // We map 'solid' -> 'line' for the visual renderer if needed, 
+    // but better to just update the renderer to understand 'solid'.
+    // For now, let's keep the renderer mapping in sync.
+    const visualType = nextType === 'solid' ? 'line' : nextType;
     setEdgeTypes(prev => ({
       ...prev,
-      [link.id]: nextType
+      [link.id]: visualType
     }));
+
+    axios.put(`http://localhost:8000/relation-links/${link.id}`, updatedLink)
+      .then(res => console.log("[Frontend] Backend updated:", res.data))
+      .catch(err => console.error("Error updating link type:", err));
   };
 
   // ===== קווים: מעויין/משולש ↔ ישות =====
