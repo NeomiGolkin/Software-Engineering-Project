@@ -24,11 +24,137 @@ export default function Canvas() {
   const [activeRelationId, setActiveRelationId] = useState(null); // המעויין במצב חיבור
   const [edgeTypes, setEdgeTypes] = useState({}); // מאחסן את סוג החץ לכל קשר: {linkId: 'line'|'triangle'|'circle'}
   const processingLinks = useRef({}); // Track links currently being updated to prevent race conditions
+  const [selectingWeakRelationFor, setSelectingWeakRelationFor] = useState(null); // ID of entity waiting for weak relation selection
 
   // ===== טעינה ראשונית מהשרת =====
   useEffect(() => {
     fetchData();
   }, []);
+
+  // ... (fetchData and other hooks)
+
+  // ===== Toggle Weak Entity =====
+  const handleToggleWeakEntity = (entity) => {
+    console.log("[Frontend] handleToggleWeakEntity called for:", entity.id, "Current is_weak:", entity.is_weak);
+    const newIsWeak = !entity.is_weak;
+    const updatedEntity = { ...entity, is_weak: newIsWeak };
+
+    // Optimistic update
+    setEntities((prev) =>
+      prev.map((e) => (e.id === entity.id ? updatedEntity : e))
+    );
+
+    axios
+      .put(`http://localhost:8000/entities/${entity.id}`, updatedEntity)
+      .then(() => {
+        console.log("[Frontend] Entity updated successfully. New is_weak:", newIsWeak);
+        // If becoming Weak -> Ask user: Create New or Select Existing?
+        if (newIsWeak) {
+          // Simple confirm for branching logic
+          // OK = Create New
+          // Cancel = Select Existing
+          const createNew = window.confirm(
+            "Create a NEW Weak Relation for this entity?\n\nOK = Create New\nCancel = Select Existing Relation on Canvas"
+          );
+
+          if (createNew) {
+            console.log("[Frontend] User chose to create NEW weak relation.");
+            createWeakRelation(updatedEntity);
+          } else {
+            console.log("[Frontend] User chose to SELECT EXISTING weak relation.");
+            setSelectingWeakRelationFor(entity.id);
+            alert("Please click on the Relation you want to connect to.");
+          }
+        }
+      })
+      .catch(err => console.error("[Frontend] Error updating entity:", err));
+  };
+
+  const createWeakRelation = (entity) => {
+    console.log("[Frontend] createWeakRelation called for entity:", entity.id);
+
+    // Generate unique name
+    const name = generateUniqueName("WeakRel", relationNodes);
+
+    // Create Relation Node (Weak)
+    const relData = {
+      name: name,
+      x: entity.x + 150,
+      y: entity.y,
+      type: "relation",
+      is_weak: true
+    };
+
+    axios.post("http://localhost:8000/relation-nodes", relData)
+      .then(res => {
+        console.log("[Frontend] Weak Relation created:", res.data);
+        const newRel = res.data;
+        setRelationNodes(prev => [...prev, newRel]);
+
+        // Create Link (Entity <-> WeakRel)
+        const linkData = {
+          relation_id: newRel.id,
+          entity_id: entity.id,
+          link_type: "solid"
+        };
+
+        axios.post("http://localhost:8000/relation-links", linkData)
+          .then(resLink => {
+            console.log("[Frontend] Link created:", resLink.data);
+            setRelationLinks(prev => [...prev, resLink.data]);
+          })
+          .catch(err => console.error("[Frontend] Error creating link:", err));
+      })
+      .catch(err => console.error("[Frontend] Error creating weak relation:", err));
+  };
+
+  // ===== חיבור מעויין ↔ ישות =====
+  const handleRelationNodeClick = (relationId, e) => {
+    e.stopPropagation();
+
+    // Check if we are in "Select Weak Relation" mode
+    if (selectingWeakRelationFor) {
+      console.log("[Frontend] Selected relation", relationId, "for weak entity", selectingWeakRelationFor);
+      const entityId = selectingWeakRelationFor;
+
+      // 1. Create Link
+      const linkData = {
+        relation_id: relationId,
+        entity_id: entityId,
+        link_type: "solid"
+      };
+
+      axios.post("http://localhost:8000/relation-links", linkData)
+        .then(resLink => {
+          console.log("[Frontend] Link created:", resLink.data);
+          setRelationLinks(prev => [...prev, resLink.data]);
+
+          // 2. Update Relation to be Weak
+          const relation = relationNodes.find(r => r.id === relationId);
+          if (relation && !relation.is_weak) {
+            const updatedRel = { ...relation, is_weak: true };
+            axios.put(`http://localhost:8000/relation-nodes/${relationId}`, updatedRel)
+              .then(() => {
+                setRelationNodes(prev => prev.map(r => r.id === relationId ? updatedRel : r));
+                console.log("[Frontend] Relation updated to is_weak=true");
+              })
+              .catch(err => console.error("Error updating relation:", err));
+          }
+
+          setSelectingWeakRelationFor(null);
+          alert("Weak Entity connected successfully!");
+        })
+        .catch(err => {
+          console.error("Error linking weak entity:", err);
+          alert("Failed to connect. Link might already exist.");
+          setSelectingWeakRelationFor(null);
+        });
+
+      return;
+    }
+
+    setActiveRelationId((prev) => (prev === relationId ? null : relationId));
+  };
 
   // בדיקה שהקוד נטען
   useEffect(() => {
@@ -460,17 +586,6 @@ export default function Canvas() {
     }
   };
 
-  // ===== Toggle Weak Entity =====
-  const handleToggleWeakEntity = (entity) => {
-    const updatedEntity = { ...entity, is_weak: !entity.is_weak };
-    setEntities((prev) =>
-      prev.map((e) => (e.id === entity.id ? updatedEntity : e))
-    );
-    axios
-      .put(`http://localhost:8000/entities/${entity.id}`, updatedEntity)
-      .catch(console.error);
-  };
-
   // ===== Toggle Weak Relation =====
   const handleToggleWeakRelation = (node) => {
     // Inheritance doesn't support weak styling usually, but relations do
@@ -508,7 +623,6 @@ export default function Canvas() {
   };
 
   // ===== סימון מפתח (דאבל קליק על תכונה) =====
-  // ===== סימון מפתח (דאבל קליק על תכונה) =====
   const handleToggleKey = (attr) => {
     // Check if parent is a relation
     const parentIsRelation = relationNodes.some(r => r.id === attr.entity_id);
@@ -526,12 +640,6 @@ export default function Canvas() {
       .catch(console.error);
   };
 
-  // ===== חיבור מעויין ↔ ישות =====
-  const handleRelationNodeClick = (relationId, e) => {
-    e.stopPropagation();
-    setActiveRelationId((prev) => (prev === relationId ? null : relationId));
-  };
-
   const handleEntityClickForRelation = (entityId, e) => {
     if (e) e.stopPropagation();
     if (!activeRelationId) return;
@@ -546,13 +654,42 @@ export default function Canvas() {
       return;
     }
 
+    // Weak Relation Logic
+    const rel = relationNodes.find(r => r.id === activeRelationId);
+    let linkType = "solid";
+
+    if (rel && rel.is_weak) {
+      // Check if we already have a circle arrow (identifying relationship)
+      // If not, we should prompt the user.
+      const hasCircle = relationLinks.some(l => l.relation_id === activeRelationId && l.link_type === 'circle');
+
+      if (!hasCircle) {
+        const applyCircle = window.confirm(
+          "Weak Relation requires an identifying relationship (Circle Arrow). Do you want to apply it now?"
+        );
+        if (applyCircle) {
+          linkType = "circle";
+        }
+      }
+    }
+
     axios
       .post("http://localhost:8000/relation-links", {
         relation_id: activeRelationId,
         entity_id: entityId,
+        link_type: linkType
       })
       .then((res) => {
         setRelationLinks((prev) => [...prev, res.data]);
+
+        // Update edgeTypes for visual consistency immediately
+        if (linkType !== 'solid') {
+          setEdgeTypes(prev => ({
+            ...prev,
+            [res.data.id]: linkType
+          }));
+        }
+
         setActiveRelationId(null);
       })
       .catch((err) => console.log(err));
@@ -981,7 +1118,7 @@ export default function Canvas() {
                 width: ENTITY_WIDTH,
                 height: ENTITY_HEIGHT,
                 backgroundColor: "lightgreen",
-                border: entity.is_weak ? "3px double black" : "1px solid black",
+                border: "1px solid black",
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
@@ -990,6 +1127,20 @@ export default function Canvas() {
                 boxShadow: "2px 2px 5px rgba(0,0,0,0.3)"
               }}
             >
+              {/* Inner Rectangle for Weak Entity */}
+              {entity.is_weak && (
+                <div
+                  style={{
+                    position: "absolute",
+                    top: "4px",
+                    left: "4px",
+                    right: "4px",
+                    bottom: "4px",
+                    border: "1px solid black",
+                    pointerEvents: "none"
+                  }}
+                />
+              )}
               {entity.name}
             </div>
           ))
@@ -1042,17 +1193,33 @@ export default function Canvas() {
                   transform: "rotate(45deg)",
                   border: activeRelationId === node.id
                     ? "2px solid orange"
-                    : node.is_weak ? "3px double black" : "2px solid black",
+                    : "2px solid black",
                   boxShadow: activeRelationId === node.id ? "0 0 10px blue" : "none",
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "center",
+                  position: "relative" // Ensure inner div is positioned relative to this
                 }}
                 onDoubleClick={(e) => {
                   e.stopPropagation();
                   handleToggleWeakRelation(node);
                 }}
               >
+                {/* Inner Diamond for Weak Relation */}
+                {node.is_weak && (
+                  <div
+                    style={{
+                      position: "absolute",
+                      top: "6px",
+                      left: "6px",
+                      right: "6px",
+                      bottom: "6px",
+                      border: "1px solid black",
+                      pointerEvents: "none"
+                    }}
+                  />
+                )}
+
                 <div
                   style={{
                     transform: "rotate(-45deg)",

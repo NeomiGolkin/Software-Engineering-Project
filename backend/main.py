@@ -57,7 +57,7 @@ class Relation(BaseModel):
     """
     המעויין עצמו - קשר ERD על הקנבס
     Strict Schema:
-    id, name, x, y, type, is_weak, connected_entities_count, migrated_attributes, connected_entity_ids
+    id, name, x, y, type, is_weak, connected_entities_count, migrated_attributes, connected_entity_ids, identifying_count
     """
     id: str | None = None
     name: str
@@ -65,6 +65,7 @@ class Relation(BaseModel):
     y: float
     type: str = "relation"  # 'relation' or 'inheritance'
     is_weak: bool = False
+    identifying_count: int = 0  # Number of connected Circle Arrows (identifying relationships)
     connected_entities_count: int = 0
     migrated_attributes: List[List[Dict[str, Any]]] = [] # List of Lists (Configurations)
     connected_entity_ids: List[str] = [] # List of connected entity IDs
@@ -85,7 +86,7 @@ class RelationLink(BaseModel):
 # ====================
 def recalculate_migrated_attributes(relation_id: str):
     """
-    Recalculates 'migrated_attributes', 'connected_entities_count', and 'connected_entity_ids' for a relation.
+    Recalculates 'migrated_attributes', 'connected_entities_count', 'connected_entity_ids', and 'identifying_count'.
     Optimized to use batch queries.
     Supports Triangle Arrow Logic (1:N) and Multiple Configurations.
     """
@@ -100,32 +101,27 @@ def recalculate_migrated_attributes(relation_id: str):
             supabase.table("relations").update({
                 "migrated_attributes": [],
                 "connected_entities_count": 0,
-                "connected_entity_ids": []
+                "connected_entity_ids": [],
+                "identifying_count": 0
             }).eq("id", relation_id).execute()
             return
 
-        entity_ids = [link["entity_id"] for link in links]
-        
-        # 2. Fetch ALL Entity Names in one query
-        ents_res = supabase.table("entities").select("id, name").in_("id", entity_ids).execute()
-        entities_map = {e["id"]: e["name"] for e in ents_res.data or []}
-        
-        # 3. Fetch ALL Key Attributes for these entities in one query
-        attrs_res = supabase.table("attributes").select("*").in_("entity_id", entity_ids).eq("is_key", True).execute()
-        all_keys = attrs_res.data or []
-        
-        # 4. Identify Link Types
+        # 2. Categorize links
+        solid_links = [l for l in links if l.get("link_type") == "solid"]
         triangle_links = [l for l in links if l.get("link_type") == "triangle"]
         circle_links = [l for l in links if l.get("link_type") == "circle"]
-        solid_links = [l for l in links if l.get("link_type") not in ["triangle", "circle"]]
+        
+        # Calculate Metadata
+        connected_entity_ids = [l["entity_id"] for l in links]
+        identifying_count = len(circle_links)  # Count of circle links
         
         print(f"--- [DEBUG] Found {len(triangle_links)} triangle, {len(circle_links)} circle, {len(solid_links)} solid links ---")
 
         configurations = []
 
         # Logic:
-        # If ANY circle link exists -> It's a containment/1:1 relation.
-        # migrated_attributes should be EMPTY.
+        # If ANY circle link exists -> It's a containment/1:1 relation (identifying).
+        # migrated_attributes should be EMPTY (keys moved to special_attributes).
         if circle_links:
              print("--- [DEBUG] Circle link detected. Clearing migrated_attributes. ---")
              configurations = []
@@ -135,8 +131,16 @@ def recalculate_migrated_attributes(relation_id: str):
             # Helper to build a configuration
             def build_config(key_entity_ids: set):
                 config = []
-                for ent_id in entity_ids:
-                    entity_name = entities_map.get(ent_id)
+                # Optimization: Fetch all attributes for all connected entities in one go
+                all_keys_res = supabase.table("attributes").select("*").in_("entity_id", connected_entity_ids).eq("is_key", True).execute()
+                all_keys = all_keys_res.data or []
+                
+                # Also fetch Entity Names for mapping
+                entities_res = supabase.table("entities").select("id, name").in_("id", connected_entity_ids).execute()
+                entity_map = {e["id"]: e["name"] for e in entities_res.data}
+                
+                for ent_id in connected_entity_ids:
+                    entity_name = entity_map.get(ent_id)
                     if not entity_name:
                         continue
                     
@@ -176,12 +180,13 @@ def recalculate_migrated_attributes(relation_id: str):
                     configurations.append(build_config(current_keys))
         
         # 5. Update the relation table
-        print(f"--- [DEBUG] Updating relation {relation_id} with {len(configurations)} configurations ---")
-        print(f"--- [DEBUG] Configs: {configurations} ---") # Uncomment for verbose logging
+        print(f"--- [DEBUG] Updating relation {relation_id} with {len(configurations)} configurations. identifying_count={identifying_count} ---")
+        # print(f"--- [DEBUG] Configs: {configurations} ---") # Uncomment for verbose logging
         supabase.table("relations").update({
             "migrated_attributes": configurations,
             "connected_entities_count": len(links),
-            "connected_entity_ids": entity_ids
+            "connected_entity_ids": connected_entity_ids,
+            "identifying_count": identifying_count
         }).eq("id", relation_id).execute()
         
         print(f"--- [LOG] Updated migrated_attributes for relation {relation_id} ---")
@@ -190,7 +195,9 @@ def recalculate_migrated_attributes(relation_id: str):
         sync_circle_logic(relation_id)
 
     except Exception as e:
-        print(f"--- [LOG] Error recalculating migrated attributes: {e} ---")
+        print(f"--- [LOG] Error recalculating attributes for relation {relation_id}: {e} ---")
+        import traceback
+        traceback.print_exc()
 
 
 # ====================
@@ -415,7 +422,45 @@ def sync_circle_logic(relation_id: str):
             # 2. Insert into special_attributes for EACH Source
             for source_link in source_links:
                 source_id = source_link["entity_id"]
-                print(f"--- [DEBUG] Migrating keys from Target {target_id} to Source {source_id} ---")
+                
+                # WEAK ENTITY LOGIC:
+                # If source_id is actually a RELATION (Weak Relation), we need to push the keys 
+                # to the Entity connected to it (The Weak Entity).
+                # Check if source_id exists in 'relations' table
+                # We can optimize by checking if we have this data, or just query.
+                # Let's query to be safe.
+                
+                final_destination_id = source_id
+                
+                # Check if source is a weak relation
+                rel_check = supabase.table("relations").select("*").eq("id", source_id).eq("is_weak", True).execute()
+                if rel_check.data:
+                    # It IS a weak relation. Find the Weak Entity connected to it.
+                    # The Weak Entity is connected via another link to this relation.
+                    # We need to find links where relation_id = source_id (but wait, source_id IS the relation_id in that context?)
+                    # No, in `source_link`, `entity_id` is the ID of the node on the other end.
+                    # If the "Source" is a Relation, then `source_link` came from a RelationLink where `entity_id` pointed to a Relation?
+                    # Wait, RelationLink connects Relation <-> Entity.
+                    # If we have [Weak] --(Line)--> <WeakRel> --(Circle)--> [Strong]
+                    # The Relation is <WeakRel>.
+                    # The Links are:
+                    # 1. Rel=<WeakRel>, Ent=[Weak], Type=Solid
+                    # 2. Rel=<WeakRel>, Ent=[Strong], Type=Circle
+                    #
+                    # In `sync_circle_logic`, we are processing Relation <WeakRel>.
+                    # `circle_links` contains Link #2 (Ent=[Strong]). Target=[Strong].
+                    # `source_links` contains Link #1 (Ent=[Weak]). Source=[Weak].
+                    #
+                    # So `source_id` IS ALREADY the Weak Entity!
+                    # Because `source_links` are links connected to THIS relation.
+                    # And `source_link["entity_id"]` is the entity connected.
+                    # So if the structure is standard, `source_id` is the Weak Entity.
+                    #
+                    # CONCLUSION: No change needed for standard Weak Entity structure!
+                    # The keys from Strong (Target) will be moved to Weak (Source) automatically.
+                    pass
+                
+                print(f"--- [DEBUG] Migrating keys from Target {target_id} to Source {final_destination_id} ---")
                 
                 for key in target_keys:
                     # Use upsert to avoid crashing if the constraint is violated due to race conditions
@@ -423,7 +468,7 @@ def sync_circle_logic(relation_id: str):
                         "original_attribute_id": key["id"],
                         "original_attribute_name": key["name"],
                         "source_entity_id": target_id,   # The one providing the key (B)
-                        "current_entity_id": source_id,  # The one absorbing it (A)
+                        "current_entity_id": final_destination_id,  # The one absorbing it (A)
                         "relation_link_id": target_link["id"]
                     }, on_conflict="original_attribute_id, current_entity_id, relation_link_id").execute()
             
