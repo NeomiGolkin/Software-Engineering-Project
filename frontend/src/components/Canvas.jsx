@@ -23,6 +23,7 @@ export default function Canvas() {
   const [contextMenu, setContextMenu] = useState(null);     // תפריט ימני לישות
   const [activeRelationId, setActiveRelationId] = useState(null); // המעויין במצב חיבור
   const [edgeTypes, setEdgeTypes] = useState({}); // מאחסן את סוג החץ לכל קשר: {linkId: 'line'|'triangle'|'circle'}
+  const processingLinks = useRef({}); // Track links currently being updated to prevent race conditions
 
   // ===== טעינה ראשונית מהשרת =====
   useEffect(() => {
@@ -619,6 +620,15 @@ export default function Canvas() {
   // ===== לחיצה על קו - החלפת סוג החץ / אבא-בן =====
   const handleEdgeClick = (e, link) => {
     e.stopPropagation();
+
+    // Debounce/Lock: Prevent double clicks from sending multiple requests
+    if (processingLinks.current[link.id]) {
+      console.log(`[Frontend] Link ${link.id} is already processing. Ignoring click.`);
+      return;
+    }
+    processingLinks.current[link.id] = true;
+    // Release lock after 1 second (or when request finishes, but timeout is safer for now)
+    setTimeout(() => { processingLinks.current[link.id] = false; }, 1000);
 
     // If it's connected to an Inheritance Triangle, toggle Parent/Child (dashed/solid)
     const rel = relationNodes.find(r => r.id === link.relation_id);

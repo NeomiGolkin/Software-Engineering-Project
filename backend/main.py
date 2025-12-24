@@ -116,57 +116,64 @@ def recalculate_migrated_attributes(relation_id: str):
         
         # 4. Identify Link Types
         triangle_links = [l for l in links if l.get("link_type") == "triangle"]
-        solid_links = [l for l in links if l.get("link_type") != "triangle"] # Treat 'circle' or others as solid/key for now unless specified otherwise
+        circle_links = [l for l in links if l.get("link_type") == "circle"]
+        solid_links = [l for l in links if l.get("link_type") not in ["triangle", "circle"]]
         
-        print(f"--- [DEBUG] Found {len(triangle_links)} triangle links and {len(solid_links)} solid links ---")
-
-        # Helper to build a configuration
-        def build_config(key_entity_ids: set):
-            config = []
-            for ent_id in entity_ids:
-                entity_name = entities_map.get(ent_id)
-                if not entity_name:
-                    continue
-                
-                # Filter keys for this entity
-                entity_keys = [k for k in all_keys if k["entity_id"] == ent_id]
-                
-                is_key_source = ent_id in key_entity_ids
-                
-                for k in entity_keys:
-                    config.append({
-                        "attribute_name": k["name"],
-                        "source_entity_name": entity_name,
-                        "source_entity_id": ent_id,
-                        "is_key": is_key_source
-                    })
-            return config
+        print(f"--- [DEBUG] Found {len(triangle_links)} triangle, {len(circle_links)} circle, {len(solid_links)} solid links ---")
 
         configurations = []
-        
+
         # Logic:
-        # 1. Solid links are ALWAYS keys.
-        # 2. Triangle links:
-        #    - If 0 triangles: Single config (All solids are keys).
-        #    - If 1 triangle: Single config (Solid=Key, Triangle=NotKey).
-        #    - If >1 triangles: Multiple configs. Each triangle gets a turn being a Key?
-        #      User said: "Option A: A is key... Option B: B is key".
-        
-        solid_entity_ids = {l["entity_id"] for l in solid_links}
-        
-        if len(triangle_links) <= 1:
-            # Single Configuration
-            # If 1 triangle, it is NOT a key (so only solids are keys).
-            # If 0 triangles, only solids are keys (which is all of them).
-            config = build_config(solid_entity_ids)
-            configurations.append(config)
+        # If ANY circle link exists -> It's a containment/1:1 relation.
+        # migrated_attributes should be EMPTY.
+        if circle_links:
+             print("--- [DEBUG] Circle link detected. Clearing migrated_attributes. ---")
+             configurations = []
         else:
-            # Multiple Triangles -> Multiple Configurations
-            # For each triangle, generate a config where IT is a key (along with solids)
-            for t_link in triangle_links:
-                current_keys = solid_entity_ids.copy()
-                current_keys.add(t_link["entity_id"])
-                configurations.append(build_config(current_keys))
+            # Normal Logic (Triangle/Solid)
+            
+            # Helper to build a configuration
+            def build_config(key_entity_ids: set):
+                config = []
+                for ent_id in entity_ids:
+                    entity_name = entities_map.get(ent_id)
+                    if not entity_name:
+                        continue
+                    
+                    # Filter keys for this entity
+                    entity_keys = [k for k in all_keys if k["entity_id"] == ent_id]
+                    
+                    is_key_source = ent_id in key_entity_ids
+                    
+                    for k in entity_keys:
+                        config.append({
+                            "attribute_name": k["name"],
+                            "source_entity_name": entity_name,
+                            "source_entity_id": ent_id,
+                            "is_key": is_key_source
+                        })
+                return config
+
+            solid_entity_ids = {l["entity_id"] for l in solid_links}
+            
+            if not triangle_links:
+                # No triangles -> All solids are keys
+                config = build_config(solid_entity_ids)
+                configurations.append(config)
+            else:
+                # Triangles exist (m >= 1)
+                # Rule: Key = All Solids + All Triangles EXCEPT ONE.
+                # We generate a configuration for each triangle being the "Except One" (Non-Key).
+                
+                for t_excluded in triangle_links:
+                    current_keys = solid_entity_ids.copy()
+                    
+                    # Add all OTHER triangles as keys
+                    for t_other in triangle_links:
+                        if t_other["id"] != t_excluded["id"]:
+                            current_keys.add(t_other["entity_id"])
+                            
+                    configurations.append(build_config(current_keys))
         
         # 5. Update the relation table
         print(f"--- [DEBUG] Updating relation {relation_id} with {len(configurations)} configurations ---")
@@ -178,6 +185,9 @@ def recalculate_migrated_attributes(relation_id: str):
         }).eq("id", relation_id).execute()
         
         print(f"--- [LOG] Updated migrated_attributes for relation {relation_id} ---")
+        
+        # 6. Sync Circle Logic
+        sync_circle_logic(relation_id)
 
     except Exception as e:
         print(f"--- [LOG] Error recalculating migrated attributes: {e} ---")
@@ -330,6 +340,122 @@ def cleanup_orphaned_attributes(child_id: str):
 
     except Exception as e:
         print(f"--- [LOG] Error in cleanup: {e} ---")
+
+
+
+# ====================
+# Helper: Sync Circle Logic (1:1 / Containment)
+# ====================
+def sync_circle_logic(relation_id: str):
+    """
+    Handles logic for Circle Arrows (1:1 / Containment).
+    1. Identify if there is a 'circle' link.
+    2. If YES:
+       - Target Entity = Entity with 'circle' link.
+       - Source Entity = Entity with 'solid'/'triangle' link (The one absorbing the attributes).
+       - Action A: Copy Target's PKs to 'special_attributes' linked to Source.
+       - Action B: Move Relation's attributes to Source (update entity_id).
+       - Action C: Clear 'migrated_attributes' in Relation (it's absorbed).
+    3. If NO (Cleanup):
+       - Remove entries from 'special_attributes' for this relation.
+       - Move Relation's attributes back to Relation.
+    """
+    print(f"--- [DEBUG] Syncing Circle Logic for Relation {relation_id} ---")
+    try:
+        # 1. Get all links
+        links_res = supabase.table("relation_links").select("*").eq("relation_id", relation_id).execute()
+        links = links_res.data or []
+        
+        circle_links = [l for l in links if l.get("link_type") == "circle"]
+        
+        # --- GLOBAL CLEANUP ---
+        # Always clean up special attributes for ALL links in this relation first.
+        # This ensures no duplicates or stale data if a link changed type.
+        link_ids = [l["id"] for l in links]
+        if link_ids:
+            supabase.table("special_attributes").delete().in_("relation_link_id", link_ids).execute()
+
+        if not circle_links:
+            # --- CLEANUP MODE (No circles left) ---
+            print(f"--- [DEBUG] No circle links. Cleanup complete for relation {relation_id} ---")
+            
+            # Return Relation Attributes to Relation
+            # Find attributes where origin_entity_id == relation_id
+            # Set entity_id = relation_id, origin_entity_id = null
+            print(f"--- [DEBUG] Returning attributes to relation {relation_id} ---")
+            supabase.table("attributes").update({
+                "entity_id": relation_id,
+                "origin_entity_id": None
+            }).eq("origin_entity_id", relation_id).execute()
+            
+            return
+
+        # --- CIRCLE MODE ---
+        # Identify Targets (Circle) and Sources (Solid/Triangle)
+        # Targets = Entities giving up their keys (Absorbed)
+        # Sources = Entities receiving keys (Absorbers)
+        
+        source_links = [l for l in links if l.get("link_type") != "circle"]
+        
+        if not source_links:
+            print("--- [LOG] Circle arrow requires at least one source entity (solid/triangle) ---")
+            return
+            
+        # Action A: Migrate Targets' PKs to ALL Sources (special_attributes)
+        # (Cleanup already done above)
+
+        for target_link in circle_links:
+            target_id = target_link["entity_id"]
+            
+            # 1. Get Target's Keys
+            target_keys_res = supabase.table("attributes").select("*").eq("entity_id", target_id).eq("is_key", True).execute()
+            target_keys = target_keys_res.data or []
+            print(f"--- [DEBUG] Found {len(target_keys)} keys in Target {target_id} to migrate: {[k['name'] for k in target_keys]} ---")
+            
+            # 2. Insert into special_attributes for EACH Source
+            for source_link in source_links:
+                source_id = source_link["entity_id"]
+                print(f"--- [DEBUG] Migrating keys from Target {target_id} to Source {source_id} ---")
+                
+                for key in target_keys:
+                    # Use upsert to avoid crashing if the constraint is violated due to race conditions
+                    supabase.table("special_attributes").upsert({
+                        "original_attribute_id": key["id"],
+                        "original_attribute_name": key["name"],
+                        "source_entity_id": target_id,   # The one providing the key (B)
+                        "current_entity_id": source_id,  # The one absorbing it (A)
+                        "relation_link_id": target_link["id"]
+                    }, on_conflict="original_attribute_id, current_entity_id, relation_link_id").execute()
+            
+        # Action B: Move Relation's Attributes to Source(s)
+        # Decision: Move to the FIRST source found. 
+        # Moving to multiple sources is impossible for a single attribute row (1:1 mapping).
+        # Unless we duplicate, which is complex. Assuming 1st source is sufficient for now.
+        primary_source_id = source_links[0]["entity_id"]
+        
+        # Debug: See what we are moving
+        rel_attrs_res = supabase.table("attributes").select("*").eq("entity_id", relation_id).execute()
+        rel_attrs = rel_attrs_res.data or []
+        print(f"--- [DEBUG] Found {len(rel_attrs)} attributes on Relation {relation_id} to move to Primary Source {primary_source_id}: {[a['name'] for a in rel_attrs]} ---")
+        
+        # 1. Move from Relation to Primary Source
+        supabase.table("attributes").update({
+            "entity_id": primary_source_id,
+            "origin_entity_id": relation_id # Mark origin so we can return them
+        }).eq("entity_id", relation_id).execute()
+        
+        # 2. If they were already on another source (e.g. switched direction), move them to new Primary Source
+        supabase.table("attributes").update({
+            "entity_id": primary_source_id
+        }).eq("origin_entity_id", relation_id).execute()
+        
+        # Action C: Clear migrated_attributes in Relation (Visual cleanup)
+        supabase.table("relations").update({
+            "migrated_attributes": []
+        }).eq("id", relation_id).execute()
+
+    except Exception as e:
+        print(f"--- [LOG] Error in sync_circle_logic: {e} ---")
 
 
 # ====================
