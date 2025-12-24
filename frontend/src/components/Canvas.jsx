@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from "react";
 import axios from "axios";
+import RoleNameModal from "./RoleNameModal";
 
 const ENTITY_WIDTH = 100;
 const ENTITY_HEIGHT = 50;
@@ -25,6 +26,10 @@ export default function Canvas() {
   const [edgeTypes, setEdgeTypes] = useState({}); // מאחסן את סוג החץ לכל קשר: {linkId: 'line'|'triangle'|'circle'}
   const processingLinks = useRef({}); // Track links currently being updated to prevent race conditions
   const [selectingWeakRelationFor, setSelectingWeakRelationFor] = useState(null); // ID of entity waiting for weak relation selection
+
+  // Recursive Relation State
+  const [showRoleModal, setShowRoleModal] = useState(false);
+  const [pendingRecursiveData, setPendingRecursiveData] = useState(null); // { relationId, entityId, existingLinkId }
 
   // ===== טעינה ראשונית מהשרת =====
   useEffect(() => {
@@ -644,15 +649,33 @@ export default function Canvas() {
     if (e) e.stopPropagation();
     if (!activeRelationId) return;
 
-    // Check for existing link to prevent duplicates
-    const existingLink = relationLinks.find(
+    // Check for existing link to prevent duplicates (or handle recursive)
+    const existingLinks = relationLinks.filter(
       (l) => l.relation_id === activeRelationId && l.entity_id === entityId
     );
-    if (existingLink) {
-      alert("Link already exists!");
+
+    if (existingLinks.length >= 2) {
+      alert("Maximum 2 connections allowed for recursive relationship!");
       setActiveRelationId(null);
       return;
     }
+
+    if (existingLinks.length === 1) {
+      // Recursive Connection Attempt
+      console.log("[Frontend] Recursive connection detected. Opening modal.");
+      setPendingRecursiveData({
+        relationId: activeRelationId,
+        entityId: entityId,
+        existingLinkId: existingLinks[0].id
+      });
+      setShowRoleModal(true);
+      // Do NOT clear activeRelationId yet, or maybe we should? 
+      // Let's clear it to stop the "connecting" mode visual if any
+      setActiveRelationId(null);
+      return;
+    }
+
+    // Normal Connection (0 existing links)
 
     // Weak Relation Logic
     const rel = relationNodes.find(r => r.id === activeRelationId);
@@ -825,63 +848,154 @@ export default function Canvas() {
 
   // ===== קווים: מעויין/משולש ↔ ישות =====
   const renderRelationLines = () => {
-    return relationLinks.map((link) => {
-      const rel = relationNodes.find((r) => r.id === link.relation_id);
-      const ent = entities.find((e) => e.id === link.entity_id);
-      if (!rel || !ent) return null;
+    // Group links by pair (relation_id + entity_id) to detect recursion
+    const groupedLinks = {};
+    relationLinks.forEach(link => {
+      const key = `${link.relation_id}-${link.entity_id}`;
+      if (!groupedLinks[key]) groupedLinks[key] = [];
+      groupedLinks[key].push(link);
+    });
 
-      const x1 = rel.x + RELATION_SIZE / 2;
-      const y1 = rel.y + RELATION_SIZE / 2;
+    return Object.values(groupedLinks).flatMap(group => {
+      // group is an array of links between the same Relation and Entity
+      const isRecursive = group.length > 1;
 
-      // מרכז הישות
-      const entCenterX = ent.x + ENTITY_WIDTH / 2;
-      const entCenterY = ent.y + ENTITY_HEIGHT / 2;
+      return group.map((link, index) => {
+        const rel = relationNodes.find((r) => r.id === link.relation_id);
+        const ent = entities.find((e) => e.id === link.entity_id);
+        if (!rel || !ent) return null;
 
-      // חישוב הזווית
-      const angle = Math.atan2(entCenterY - y1, entCenterX - x1);
+        const x1 = rel.x + RELATION_SIZE / 2;
+        const y1 = rel.y + RELATION_SIZE / 2;
 
-      // חישוב נקודת חיתוך עם מלבן הישות
-      const dx = x1 - entCenterX;
-      const dy = y1 - entCenterY;
+        // מרכז הישות
+        const entCenterX = ent.x + ENTITY_WIDTH / 2;
+        const entCenterY = ent.y + ENTITY_HEIGHT / 2;
 
-      const halfW = ENTITY_WIDTH / 2;
-      const halfH = ENTITY_HEIGHT / 2;
+        // חישוב הזווית
+        const angle = Math.atan2(entCenterY - y1, entCenterX - x1);
 
-      // מונע חלוקה באפס
-      const tX = dx === 0 ? Infinity : halfW / Math.abs(dx);
-      const tY = dy === 0 ? Infinity : halfH / Math.abs(dy);
+        // חישוב נקודת חיתוך עם מלבן הישות
+        const dx = x1 - entCenterX;
+        const dy = y1 - entCenterY;
 
-      const t = Math.min(tX, tY);
+        const halfW = ENTITY_WIDTH / 2;
+        const halfH = ENTITY_HEIGHT / 2;
 
-      // הנקודה על המסגרת
-      const x2 = entCenterX + t * dx;
-      const y2 = entCenterY + t * dy;
+        // מונע חלוקה באפס
+        const tX = dx === 0 ? Infinity : halfW / Math.abs(dx);
+        const tY = dy === 0 ? Infinity : halfH / Math.abs(dy);
 
-      const edgeType = edgeTypes[link.id] || 'line';
-      const isDashed = link.link_type === 'dashed';
+        const t = Math.min(tX, tY);
 
-      return (
-        <line
-          key={`rel-line-${link.id}`}
-          x1={x1}
-          y1={y1}
-          x2={x2}
-          y2={y2}
-          stroke="black"
-          strokeWidth="2"
-          strokeDasharray={isDashed ? "10,5" : "none"}
-          markerEnd={
-            edgeType === 'triangle' ? 'url(#triangle)' :
-              edgeType === 'circle' ? 'url(#circle)' :
-                'none'
-          }
-          style={{ cursor: 'pointer', pointerEvents: 'auto' }}
-          onDoubleClick={(e) => {
-            e.stopPropagation();
-            handleEdgeClick(e, link);
-          }}
-        />
-      );
+        // הנקודה על המסגרת
+        const x2 = entCenterX + t * dx;
+        const y2 = entCenterY + t * dy;
+
+        const edgeType = edgeTypes[link.id] || 'line';
+        const isDashed = link.link_type === 'dashed';
+
+        if (!isRecursive) {
+          // STRAIGHT LINE (Normal)
+          return (
+            <g key={`rel-group-${link.id}`}>
+              <line
+                x1={x1}
+                y1={y1}
+                x2={x2}
+                y2={y2}
+                stroke="black"
+                strokeWidth="2"
+                strokeDasharray={isDashed ? "10,5" : "none"}
+                markerEnd={
+                  edgeType === 'triangle' ? 'url(#triangle)' :
+                    edgeType === 'circle' ? 'url(#circle)' :
+                      'none'
+                }
+                style={{ cursor: 'pointer', pointerEvents: 'auto' }}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  handleEdgeClick(e, link);
+                }}
+              />
+              {/* Render Role Name if exists */}
+              {link.role_name && (
+                <text
+                  x={(x1 + x2) / 2}
+                  y={(y1 + y2) / 2 - 10}
+                  textAnchor="middle"
+                  fill="blue"
+                  fontSize="12"
+                  style={{ pointerEvents: 'none' }}
+                >
+                  {link.role_name}
+                </text>
+              )}
+            </g>
+          );
+        } else {
+          // CURVED LINE (Recursive)
+          // Calculate Control Point for Bezier Curve
+          // Offset perpendicular to the line
+          const midX = (x1 + x2) / 2;
+          const midY = (y1 + y2) / 2;
+
+          // Perpendicular vector (-dy, dx) or (dy, -dx)
+          // Normalize vector (dx, dy)
+          const dist = Math.sqrt(dx * dx + dy * dy);
+          const perpX = -dy / dist; // Perpendicular unit vector X
+          const perpY = dx / dist;  // Perpendicular unit vector Y
+
+          // Offset amount: +30 for first line, -30 for second line
+          const offsetAmount = index === 0 ? 40 : -40;
+
+          const cpX = midX + perpX * offsetAmount;
+          const cpY = midY + perpY * offsetAmount;
+
+          // Quadratic Bezier Path: M x1 y1 Q cpX cpY x2 y2
+          const pathData = `M ${x1} ${y1} Q ${cpX} ${cpY} ${x2} ${y2}`;
+
+          // Calculate Label Position (approximate midpoint of curve is near Control Point but closer to chord)
+          // For Quadratic Bezier at t=0.5: B(0.5) = 0.25*P0 + 0.5*P1 + 0.25*P2
+          const labelX = 0.25 * x1 + 0.5 * cpX + 0.25 * x2;
+          const labelY = 0.25 * y1 + 0.5 * cpY + 0.25 * y2;
+
+          return (
+            <g key={`rel-group-${link.id}`}>
+              <path
+                d={pathData}
+                stroke="black"
+                strokeWidth="2"
+                fill="none"
+                strokeDasharray={isDashed ? "10,5" : "none"}
+                markerEnd={
+                  edgeType === 'triangle' ? 'url(#triangle)' :
+                    edgeType === 'circle' ? 'url(#circle)' :
+                      'none'
+                }
+                style={{ cursor: 'pointer', pointerEvents: 'auto' }}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  handleEdgeClick(e, link);
+                }}
+              />
+              {/* Render Role Name */}
+              {link.role_name && (
+                <text
+                  x={labelX}
+                  y={labelY} // Adjust slightly?
+                  textAnchor="middle"
+                  fill="blue"
+                  fontSize="12"
+                  style={{ pointerEvents: 'none', backgroundColor: 'white' }}
+                >
+                  {link.role_name}
+                </text>
+              )}
+            </g>
+          );
+        }
+      });
     });
   };
 
@@ -1348,6 +1462,45 @@ export default function Canvas() {
           )
         }
       </div >
-    </div >
+      {/* Role Name Modal */}
+      <RoleNameModal
+        isOpen={showRoleModal}
+        onClose={() => {
+          setShowRoleModal(false);
+          setPendingRecursiveData(null);
+        }}
+        onSave={(role1, role2) => {
+          if (!pendingRecursiveData) return;
+          const { relationId, entityId, existingLinkId } = pendingRecursiveData;
+
+          // 1. Update existing link with role1
+          const existingLink = relationLinks.find(l => l.id === existingLinkId);
+          if (existingLink) {
+            const updatedLink = { ...existingLink, role_name: role1 };
+            axios.put(`http://localhost:8000/relation-links/${existingLinkId}`, updatedLink)
+              .then(() => {
+                setRelationLinks(prev => prev.map(l => l.id === existingLinkId ? updatedLink : l));
+              })
+              .catch(err => console.error("Error updating existing link role:", err));
+          }
+
+          // 2. Create new link with role2
+          axios.post("http://localhost:8000/relation-links", {
+            relation_id: relationId,
+            entity_id: entityId,
+            link_type: "solid",
+            role_name: role2
+          })
+            .then((res) => {
+              setRelationLinks((prev) => [...prev, res.data]);
+              setEdgeTypes(prev => ({ ...prev, [res.data.id]: 'line' }));
+            })
+            .catch((err) => console.log(err));
+
+          setShowRoleModal(false);
+          setPendingRecursiveData(null);
+        }}
+      />
+    </div>
   );
 }

@@ -79,6 +79,7 @@ class RelationLink(BaseModel):
     relation_id: str
     entity_id: str
     link_type: str = "solid"  # 'solid', 'dashed', 'triangle', 'circle'
+    role_name: str | None = None
 
 
 # ====================
@@ -129,7 +130,7 @@ def recalculate_migrated_attributes(relation_id: str):
             # Normal Logic (Triangle/Solid)
             
             # Helper to build a configuration
-            def build_config(key_entity_ids: set):
+            def build_config(key_link_ids: set):
                 config = []
                 # Optimization: Fetch all attributes for all connected entities in one go
                 all_keys_res = supabase.table("attributes").select("*").in_("entity_id", connected_entity_ids).eq("is_key", True).execute()
@@ -139,7 +140,9 @@ def recalculate_migrated_attributes(relation_id: str):
                 entities_res = supabase.table("entities").select("id, name").in_("id", connected_entity_ids).execute()
                 entity_map = {e["id"]: e["name"] for e in entities_res.data}
                 
-                for ent_id in connected_entity_ids:
+                # Iterate over LINKS, not just Entity IDs (to handle recursion)
+                for link in links:
+                    ent_id = link["entity_id"]
                     entity_name = entity_map.get(ent_id)
                     if not entity_name:
                         continue
@@ -147,37 +150,45 @@ def recalculate_migrated_attributes(relation_id: str):
                     # Filter keys for this entity
                     entity_keys = [k for k in all_keys if k["entity_id"] == ent_id]
                     
-                    is_key_source = ent_id in key_entity_ids
+                    is_key_source = link["id"] in key_link_ids
+                    
+                    # Determine Attribute Name Prefix
+                    # If role_name exists, use it. Otherwise use Entity Name.
+                    prefix = link.get("role_name") or entity_name
                     
                     for k in entity_keys:
+                        # Format: "Prefix.AttributeName"
+                        final_attr_name = f"{prefix}.{k['name']}"
+                        
                         config.append({
-                            "attribute_name": k["name"],
+                            "attribute_name": final_attr_name,
                             "source_entity_name": entity_name,
                             "source_entity_id": ent_id,
-                            "is_key": is_key_source
+                            "is_key": is_key_source,
+                            "role_name": link.get("role_name") # Optional: store role name explicitly
                         })
                 return config
 
-            solid_entity_ids = {l["entity_id"] for l in solid_links}
+            # Logic based on Link IDs now
+            solid_link_ids = {l["id"] for l in solid_links}
             
             if not triangle_links:
                 # No triangles -> All solids are keys
-                config = build_config(solid_entity_ids)
+                config = build_config(solid_link_ids)
                 configurations.append(config)
             else:
                 # Triangles exist (m >= 1)
                 # Rule: Key = All Solids + All Triangles EXCEPT ONE.
-                # We generate a configuration for each triangle being the "Except One" (Non-Key).
                 
                 for t_excluded in triangle_links:
-                    current_keys = solid_entity_ids.copy()
+                    current_key_links = solid_link_ids.copy()
                     
                     # Add all OTHER triangles as keys
                     for t_other in triangle_links:
                         if t_other["id"] != t_excluded["id"]:
-                            current_keys.add(t_other["entity_id"])
+                            current_key_links.add(t_other["id"])
                             
-                    configurations.append(build_config(current_keys))
+                    configurations.append(build_config(current_key_links))
         
         # 5. Update the relation table
         print(f"--- [DEBUG] Updating relation {relation_id} with {len(configurations)} configurations. identifying_count={identifying_count} ---")
@@ -463,10 +474,22 @@ def sync_circle_logic(relation_id: str):
                 print(f"--- [DEBUG] Migrating keys from Target {target_id} to Source {final_destination_id} ---")
                 
                 for key in target_keys:
+                    # Determine prefix for special attribute name
+                    # If target_link has role_name, use it. Else use Target Entity Name.
+                    # We need Target Entity Name.
+                    target_entity_name = "Unknown"
+                    # Fetch if not available (optimization: could fetch earlier)
+                    t_ent_res = supabase.table("entities").select("name").eq("id", target_id).execute()
+                    if t_ent_res.data:
+                        target_entity_name = t_ent_res.data[0]["name"]
+
+                    prefix = target_link.get("role_name") or target_entity_name
+                    final_attr_name = f"{prefix}.{key['name']}"
+
                     # Use upsert to avoid crashing if the constraint is violated due to race conditions
                     supabase.table("special_attributes").upsert({
                         "original_attribute_id": key["id"],
-                        "original_attribute_name": key["name"],
+                        "original_attribute_name": final_attr_name, # Use prefixed name
                         "source_entity_id": target_id,   # The one providing the key (B)
                         "current_entity_id": final_destination_id,  # The one absorbing it (A)
                         "relation_link_id": target_link["id"]
@@ -758,7 +781,8 @@ def create_relation_link(link: RelationLink):
     response = supabase.table("relation_links").insert({
         "relation_id": link.relation_id,
         "entity_id": link.entity_id,
-        "link_type": link.link_type
+        "link_type": link.link_type,
+        "role_name": link.role_name
     }).execute()
     if not response.data:
         raise HTTPException(status_code=500, detail="Failed to insert relation link")
@@ -802,7 +826,8 @@ def update_relation_link(link_id: str, link: RelationLink):
     print(f"--- [LOG] Updating Link {link_id} to type {link.link_type} ---")
     try:
         response = supabase.table("relation_links").update({
-            "link_type": link.link_type
+            "link_type": link.link_type,
+            "role_name": link.role_name
         }).eq("id", link_id).execute()
         
         if not response.data:
