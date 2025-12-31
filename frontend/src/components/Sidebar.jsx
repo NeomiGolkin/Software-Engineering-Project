@@ -4,8 +4,10 @@ export default function Sidebar({
     description,
     onSaveDescription,
     onConvertERD,
+    onResetERD,
     onConvertSQL,
     erdResult,
+    isErdDirty,
     sqlResult,
     isGeneratingERD,
     isGeneratingSQL
@@ -59,13 +61,29 @@ export default function Sidebar({
             {/* Middle Section: ERD Conversion */}
             <div style={styles.section}>
                 <h3 style={styles.header}>המרת ERD</h3>
-                <button
-                    onClick={onConvertERD}
-                    style={styles.button}
-                    disabled={isGeneratingERD}
-                >
-                    {isGeneratingERD ? "ממיר..." : "המר ל-ERD"}
-                </button>
+                <div style={{ display: "flex", gap: "10px", alignItems: "center" }}>
+                    <button
+                        onClick={onConvertERD}
+                        style={{
+                            ...styles.button,
+                            backgroundColor: isErdDirty ? "#ffc107" : (erdResult ? "#28a745" : "#007bff"), // Yellow if dirty, Green if cached/clean, Blue if new
+                            color: isErdDirty ? "black" : "white",
+                            flex: 1
+                        }}
+                        disabled={isGeneratingERD}
+                    >
+                        {isGeneratingERD ? "ממיר..." : (isErdDirty ? "המר מחדש (זוהו שינויים)" : (erdResult ? "המר ל-ERD (עדכני)" : "המר ל-ERD"))}
+                    </button>
+                    {erdResult && (
+                        <button
+                            onClick={onResetERD}
+                            style={{ ...styles.button, backgroundColor: "#dc3545", width: "40px" }} // Red X
+                            title="נקה המרה"
+                        >
+                            🗑️
+                        </button>
+                    )}
+                </div>
                 <textarea
                     readOnly
                     value={erdResult}
