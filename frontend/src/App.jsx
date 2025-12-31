@@ -3,8 +3,7 @@ import Canvas from "./components/Canvas";
 
 function App() {
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', width: '100%' }}>
-      <h1>ERD Canvas</h1>
+    <div style={{ height: '100vh', width: '100vw', overflow: 'hidden' }}>
       <Canvas />
     </div>
   );

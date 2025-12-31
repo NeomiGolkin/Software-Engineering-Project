@@ -3,6 +3,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from supabase import create_client, Client
 import os
+import logic # Import our new logic module
 from dotenv import load_dotenv
 from typing import List, Optional, Dict, Any
 
@@ -179,8 +180,10 @@ def recalculate_migrated_attributes(relation_id: str):
             else:
                 # Triangles exist (m >= 1)
                 # Rule: Key = All Solids + All Triangles EXCEPT ONE.
+                # CHANGE: We only take the FIRST option to avoid "multiple options" in DB.
                 
-                for t_excluded in triangle_links:
+                if triangle_links:
+                    t_excluded = triangle_links[0]
                     current_key_links = solid_link_ids.copy()
                     
                     # Add all OTHER triangles as keys

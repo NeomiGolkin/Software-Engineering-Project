@@ -1,0 +1,7 @@
+@app.get("/convert/erd")
+def convert_to_erd():
+    return {"text": logic.generate_erd_description()}
+
+@app.get("/convert/sql")
+def convert_to_sql():
+    return {"text": logic.generate_sql_ddl()}

@@ -8,6 +8,55 @@ const ATTR_WIDTH = 100; // Wider for ellipse
 const ATTR_HEIGHT = 50; // Taller for ellipse
 const RELATION_SIZE = 60; // Slightly larger for better visibility
 
+// ==========================================
+// הוראות שימוש / HELP TEXT
+// המשתמש יכול לערוך את הטקסט כאן:
+// ==========================================
+const HELP_TEXT = `
+🔧 סרגל הכלים
+
+מהסרגל העליון ניתן לגרור צורות למשטח העבודה:
+
+🔺 משולש – מייצג ירושה (קשר בין ישות כללית לישויות יורשות)
+⬛ מלבן – מייצג ישות
+⬭ אליפסה – מייצגת תכונה
+🔷 מעוין – מייצג קשר רגיל בין ישויות
+
+
+🔑 עבודה עם מפתחות
+
+כדי להוסיף תכונה לישות:
+🖱️ לחיצה ימנית על הישות → הוספת תכונה
+
+כדי להפוך תכונה למפתח:
+🔑 לחיצה כפולה על התכונה
+
+
+🔗 יצירת קשרים בין צורות
+
+כדי לחבר בין:
+ישות ↔ משולש ירושה
+ישות ↔ מעוין (קשר רגיל)
+יש ללחוץ קודם על הישות, ואז מיד על המשולש / המעוין –
+והקו ייווצר אוטומטית.
+
+
+🔁 שינוי סוג קשר (קרדינליות)
+
+כדי לשנות בין:
+רבים
+יחיד
+בדיוק אחד
+יש לבצע לחיצה כפולה על קצה הקו שצמוד לישות.
+
+
+⚙️ פעולות מיוחדות
+
+לחיצה כפולה על ישות → הופכת אותה לישות חלשה
+לחיצה כפולה על קשר משולש → הופכת אותו לקשר רגיל
+`;
+// ==========================================
+
 export default function Canvas() {
   const [entities, setEntities] = useState([]);
   const [attributes, setAttributes] = useState([]);
@@ -31,6 +80,42 @@ export default function Canvas() {
   const [showRoleModal, setShowRoleModal] = useState(false);
   const [pendingRecursiveData, setPendingRecursiveData] = useState(null); // { relationId, entityId, existingLinkId }
 
+  const [showHelp, setShowHelp] = useState(false); // State for Help Modal
+
+  // Conversion Modal State
+  const [showConvertModal, setShowConvertModal] = useState(false);
+  const [convertTitle, setConvertTitle] = useState("");
+  const [convertContent, setConvertContent] = useState("");
+
+  const handleConvertToERD = () => {
+    setConvertTitle("Convert to ERD");
+    setConvertContent("Generating...");
+    setShowConvertModal(true);
+
+    axios.get("http://localhost:8000/convert/erd")
+      .then(res => {
+        setConvertContent(res.data.text);
+      })
+      .catch(err => {
+        console.error("Error generating ERD:", err);
+        setConvertContent("Error generating ERD.");
+      });
+  };
+
+  const handleConvertToSQL = () => {
+    setConvertTitle("Convert to SQL");
+    setConvertContent("Generating...");
+    setShowConvertModal(true);
+
+    axios.get("http://localhost:8000/convert/sql")
+      .then(res => {
+        setConvertContent(res.data.text);
+      })
+      .catch(err => {
+        console.error("Error generating SQL:", err);
+        setConvertContent("Error generating SQL.");
+      });
+  };
   // ===== טעינה ראשונית מהשרת =====
   useEffect(() => {
     fetchData();
@@ -1110,6 +1195,62 @@ export default function Canvas() {
         >
           נקה לוח
         </button>
+
+        {/* Center Title */}
+        <div style={{ flex: 1, textAlign: "center", fontWeight: "bold", fontSize: "20px", display: "flex", alignItems: "center", justifyContent: "center" }}>
+          ERD Canvas
+        </div>
+
+        {/* Right Side Buttons */}
+        <div style={{ display: "flex", gap: "10px" }}>
+          <button
+            onClick={handleConvertToERD}
+            style={{
+              height: "40px",
+              cursor: "pointer",
+              backgroundColor: "#FF9800",
+              color: "white",
+              border: "none",
+              borderRadius: "5px",
+              padding: "0 15px",
+              fontWeight: "bold"
+            }}
+          >
+            Convert to ERD
+          </button>
+          <button
+            onClick={handleConvertToSQL}
+            style={{
+              height: "40px",
+              cursor: "pointer",
+              backgroundColor: "#9C27B0",
+              color: "white",
+              border: "none",
+              borderRadius: "5px",
+              padding: "0 15px",
+              fontWeight: "bold"
+            }}
+          >
+            Convert to SQL
+          </button>
+
+          {/* כפתור הוראות / Help Button */}
+          <button
+            onClick={() => setShowHelp(true)}
+            style={{
+              height: "40px",
+              cursor: "pointer",
+              backgroundColor: "#4CAF50",
+              color: "white",
+              border: "none",
+              borderRadius: "5px",
+              padding: "0 15px",
+              fontWeight: "bold"
+            }}
+          >
+            הוראות
+          </button>
+        </div>
       </div>
 
       {/* קנבס */}
@@ -1462,6 +1603,111 @@ export default function Canvas() {
           )
         }
       </div >
+      {/* Help Modal */}
+      {showHelp && (
+        <div style={{
+          position: "fixed",
+          top: 0,
+          left: 0,
+          width: "100%",
+          height: "100%",
+          backgroundColor: "rgba(0,0,0,0.5)",
+          display: "flex",
+          justifyContent: "center",
+          alignItems: "center",
+          zIndex: 1000
+        }}>
+          <div style={{
+            backgroundColor: "white",
+            padding: "20px",
+            borderRadius: "8px",
+            maxWidth: "500px",
+            width: "90%",
+            maxHeight: "80vh",
+            overflowY: "auto",
+            boxShadow: "0 4px 6px rgba(0,0,0,0.1)",
+            direction: "rtl", // For Hebrew support
+            textAlign: "right"
+          }}>
+            <h2 style={{ marginTop: 0 }}>הוראות שימוש</h2>
+            <div style={{ whiteSpace: "pre-wrap", marginBottom: "20px" }}>
+              {HELP_TEXT}
+            </div>
+            <button
+              onClick={() => setShowHelp(false)}
+              style={{
+                backgroundColor: "#2196F3",
+                color: "white",
+                border: "none",
+                padding: "8px 16px",
+                borderRadius: "4px",
+                cursor: "pointer"
+              }}
+            >
+              סגור
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Conversion Result Modal */}
+      {showConvertModal && (
+        <div style={{
+          position: "fixed",
+          top: 0,
+          left: 0,
+          width: "100%",
+          height: "100%",
+          backgroundColor: "rgba(0,0,0,0.5)",
+          display: "flex",
+          justifyContent: "center",
+          alignItems: "center",
+          zIndex: 1000
+        }}>
+          <div style={{
+            backgroundColor: "white",
+            padding: "20px",
+            borderRadius: "8px",
+            maxWidth: "600px",
+            width: "90%",
+            maxHeight: "80vh",
+            display: "flex",
+            flexDirection: "column",
+            boxShadow: "0 4px 6px rgba(0,0,0,0.1)",
+          }}>
+            <h2 style={{ marginTop: 0, textAlign: "center" }}>{convertTitle}</h2>
+            <textarea
+              readOnly
+              value={convertContent}
+              style={{
+                width: "100%",
+                height: "300px",
+                padding: "10px",
+                marginBottom: "20px",
+                fontFamily: "monospace",
+                resize: "vertical",
+                direction: "ltr"
+              }}
+            />
+            <div style={{ display: "flex", justifyContent: "flex-end" }}>
+              <button
+                onClick={() => setShowConvertModal(false)}
+                style={{
+                  backgroundColor: "#2196F3",
+                  color: "white",
+                  border: "none",
+                  padding: "8px 16px",
+                  borderRadius: "4px",
+                  cursor: "pointer"
+                }}
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Role Name Modal */}
       <RoleNameModal
         isOpen={showRoleModal}
