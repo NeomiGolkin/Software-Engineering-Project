@@ -47,7 +47,59 @@ def generate_erd_description():
             e_id = attr["entity_id"]
             if e_id not in attrs_by_entity:
                 attrs_by_entity[e_id] = []
-            attrs_by_entity[e_id].append(attr)
+            
+            name = attr["name"]
+            # FK Check: origin_entity_id not None
+            if attr.get("origin_entity_id"):
+                name = f"~{name}~"
+                
+            # PK Check
+            if attr.get("is_key", False):
+                name = f"_{name}_"
+                
+            attrs_by_entity[e_id].append(name)
+
+        # 4. Process Special Attributes (Migrated / Identifiers)
+        # Fetch necessary tables
+        special_res = client.table("special_attributes").select("*").execute()
+        relation_links_res = client.table("relation_links").select("*").execute()
+        relations_res = client.table("relations").select("*").execute()
+        
+        special_attrs = special_res.data or []
+        links = {l["id"]: l for l in (relation_links_res.data or [])}
+        rels = {r["id"]: r for r in (relations_res.data or [])}
+        attr_map = {a["id"]: a for a in attributes}
+        
+        for sa in special_attrs:
+            target_ent_id = sa["current_entity_id"]
+            orig_attr_id = sa["original_attribute_id"]
+            link_id = sa["relation_link_id"]
+            
+            # Lookup Attribute Name
+            orig_attr = attr_map.get(orig_attr_id)
+            if not orig_attr: continue
+            attr_name = orig_attr["name"]
+            
+            # Special Attributes are ALWAYS FKs (because they are migrated)
+            attr_name = f"~{attr_name}~"
+            
+            # Relation Logic to determine formatting (Is it ALSO a PK?)
+            # Link -> Relation -> is_weak
+            link = links.get(link_id)
+            is_key_formatting = False
+            
+            if link:
+                relation = rels.get(link["relation_id"])
+                if relation and relation.get("is_weak", False):
+                    is_key_formatting = True
+            
+            # Format PK
+            final_name = f"_{attr_name}_" if is_key_formatting else attr_name
+            
+            # Add to list
+            if target_ent_id not in attrs_by_entity:
+                attrs_by_entity[target_ent_id] = []
+            attrs_by_entity[target_ent_id].append(final_name)
             
         output = ""
         for ent in entities:
@@ -56,16 +108,7 @@ def generate_erd_description():
              
              ent_attrs = attrs_by_entity.get(ent_id, [])
              
-             # Format attributes list
-             formatted_attrs = []
-             for attr in ent_attrs:
-                 name = attr["name"]
-                 # key logic: if is_key => _name_
-                 if attr.get("is_key", False):
-                     name = f"_{name}_"
-                 formatted_attrs.append(name)
-             
-             attrs_str = ", ".join(formatted_attrs)
+             attrs_str = ", ".join(ent_attrs)
              output += f"{ent_name}({attrs_str})\n"
              
         if not entities:
