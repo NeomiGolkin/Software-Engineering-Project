@@ -1,7 +1,9 @@
 import React, { useState, useEffect, useRef } from "react";
 import axios from "axios";
 import RoleNameModal from "./RoleNameModal";
+
 import DescriptionModal from "./DescriptionModal";
+import ValidationModal from "./ValidationModal";
 
 const ENTITY_WIDTH = 100;
 const ENTITY_HEIGHT = 50;
@@ -84,6 +86,11 @@ export default function Canvas() {
   // Diagram Description State
   const [description, setDescription] = useState("");
   const [showDescriptionModal, setShowDescriptionModal] = useState(false);
+
+  // Validation State
+  const [validationErrors, setValidationErrors] = useState([]);
+  const [validationWarnings, setValidationWarnings] = useState([]);
+  const [showValidationModal, setShowValidationModal] = useState(false);
 
   const [showHelp, setShowHelp] = useState(false); // State for Help Modal
 
@@ -304,6 +311,205 @@ export default function Canvas() {
         setShowDescriptionModal(false);
       })
       .catch((err) => console.error("Error saving description:", err));
+  };
+
+
+
+  // ===== Validation Logic =====
+  const validateDiagram = () => {
+    const errors = [];
+    const warnings = [];
+
+    // Helper: Check if entity name is unique
+    const entityNames = entities.map(e => e.name);
+    const duplicateEntityNames = entityNames.filter((item, index) => entityNames.indexOf(item) !== index);
+    if (duplicateEntityNames.length > 0) {
+      errors.push(`שגיאה: קיימות ישויות עם שמות כפולים: ${[...new Set(duplicateEntityNames)].join(", ")}`);
+    }
+
+    // Helper: Check if relation name is unique
+    const relationNames = relationNodes.map(r => r.name);
+    const duplicateRelationNames = relationNames.filter((item, index) => relationNames.indexOf(item) !== index);
+    if (duplicateRelationNames.length > 0) {
+      errors.push(`שגיאה: קיימים קשרים עם שמות כפולים: ${[...new Set(duplicateRelationNames)].join(", ")}`);
+    }
+
+    // 1. Entities Checks
+    entities.forEach(entity => {
+      // Floating Check
+      const connectedLinks = relationLinks.filter(l => l.entity_id === entity.id);
+      if (connectedLinks.length === 0) {
+        errors.push(`שגיאה: הישות '${entity.name}' אינה מחוברת לשום קשר.`);
+      }
+
+      // Entity PK Check (Strong or Weak)
+      const pkCheckAttributes = attributes.filter(a => a.entity_id === entity.id);
+      const hasKey = pkCheckAttributes.some(a => a.is_key);
+      if (!hasKey) {
+        if (entity.is_weak) {
+          errors.push(`שגיאה: לישות החלשה '${entity.name}' אין מפתח (מפתח חלקי).`);
+        } else {
+          errors.push(`שגיאה: לישות החזקה '${entity.name}' אין מפתח ראשי.`);
+        }
+      }
+
+      // Weak Entity Connection Check
+      if (entity.is_weak) {
+        // Must be connected to a Weak Relation (is_weak=true)
+        const connectedRelations = relationNodes.filter(r =>
+          connectedLinks.some(l => l.relation_id === r.id)
+        );
+        const hasWeakRelation = connectedRelations.some(r => r.is_weak);
+        if (!hasWeakRelation) {
+          errors.push(`שגיאה: הישות החלשה '${entity.name}' חייבת להיות מחוברת לקשר חלש (יהלום כפול).`);
+        }
+      }
+
+      // Attribute Uniqueness
+      const entityAttributes = attributes.filter(a => a.entity_id === entity.id);
+      // Filter out inherited/migrated attributes (allow duplicates if origin is different)
+      const ownAttributes = entityAttributes.filter(a => !a.origin_entity_id);
+      const attrNames = ownAttributes.map(a => a.name);
+      const duplicateAttr = attrNames.filter((item, index) => attrNames.indexOf(item) !== index);
+      if (duplicateAttr.length > 0) {
+        errors.push(`שגיאה: בישות '${entity.name}' יש תכונות עם שמות כפולים: ${[...new Set(duplicateAttr)].join(", ")}`);
+      }
+    });
+
+    // 2. Relations Checks
+    relationNodes.forEach(relation => {
+      // Skip Inheritance for some checks?
+      if (relation.type === 'inheritance') {
+        // Inheritance checks
+        const links = relationLinks.filter(l => l.relation_id === relation.id);
+
+        // Check for Parent (Dashed line)
+        const parentLinks = links.filter(l => l.link_type === 'dashed');
+        if (parentLinks.length !== 1) {
+          errors.push(`שגיאה: משולש ירושה '${relation.name}' חייב להיות מחובר לאבא אחד בדיוק (קו מקוקו). כרגע יש ${parentLinks.length}.`);
+        }
+
+        // Check for Children (Solid line)
+        const childLinks = links.filter(l => l.link_type === 'solid');
+        if (childLinks.length < 1) {
+          errors.push(`שגיאה: משולש ירושה '${relation.name}' חייב להיות מחובר לפחות לישות יורשת אחת (קו רגיל).`);
+        }
+
+        return;
+      }
+
+      const links = relationLinks.filter(l => l.relation_id === relation.id);
+
+      // Degree Check
+      if (links.length < 2) {
+        // Check for recursive (same entity connected twice) - handled by links count being >= 2 even if same entity id?
+        // Yes, if we have 2 links to same entity, length is 2.
+        errors.push(`שגיאה: הקשר '${relation.name}' מחובר לפחות מ-2 ישויות.`);
+      }
+
+      // Weak Relation Logic
+      if (relation.is_weak) {
+        // Must connect to at least one Weak Entity
+        const connectedEntities = entities.filter(e => links.some(l => l.entity_id === e.id));
+        const hasWeakEntity = connectedEntities.some(e => e.is_weak);
+
+        if (!hasWeakEntity) {
+          errors.push(`שגיאה: הקשר החלש '${relation.name}' חייב לחבר לפחות ישות חלשה אחת.`);
+        }
+
+        // Must have at least one Circle Arrow (Identifying Relationship)
+        const hasCircle = links.some(l => l.link_type === 'circle');
+        if (!hasCircle) {
+          errors.push(`שגיאה: מהקשר החלש '${relation.name}' חייב לצאת לפחות חץ עגול אחד (Identifying Relationship).`);
+        }
+      }
+
+      // Attribute Uniqueness
+      const relAttributes = attributes.filter(a => a.entity_id === relation.id);
+      const attrNames = relAttributes.map(a => a.name);
+      const duplicateAttr = attrNames.filter((item, index) => attrNames.indexOf(item) !== index);
+      if (duplicateAttr.length > 0) {
+        errors.push(`שגיאה: בקשר '${relation.name}' יש תכונות עם שמות כפולים: ${[...new Set(duplicateAttr)].join(", ")}`);
+      }
+    });
+
+    // 3. Attributes Checks (Orphans)
+    attributes.forEach(attr => {
+      // Check if parent exists
+      const parentEntity = entities.find(e => e.id === attr.entity_id);
+      const parentRelation = relationNodes.find(r => r.id === attr.entity_id);
+
+      if (!parentEntity && !parentRelation) {
+        errors.push(`שגיאה: התכונה '${attr.name}' יתומה (אינה מחוברת לישות או קשר).`);
+      }
+    });
+
+    // 4. Sync Logic Checks (Advanced)
+    // "Relation became Weak" -> Attributes should be on Entity
+    // "Relation became Strong" -> Attributes should be on Relation
+    // We can check this by looking at where attributes are vs where they should be?
+    // Actually, the backend handles the migration. 
+    // But we can check for inconsistencies if we want.
+    // For example: If a relation has a Circle Link (Identifying), it should NOT have its own attributes (they should be migrated).
+
+    relationNodes.forEach(relation => {
+      if (relation.type === 'inheritance') return;
+
+      const links = relationLinks.filter(l => l.relation_id === relation.id);
+      const hasCircle = links.some(l => l.link_type === 'circle');
+
+      if (hasCircle) {
+        // Should not have attributes directly on it (unless they are keys? No, keys move too)
+        // Wait, the logic says "migrated_attributes" are cleared.
+        // But the attributes table `entity_id` might still point to relation if sync failed?
+        // Let's check if there are attributes on this relation.
+        const relAttrs = attributes.filter(a => a.entity_id === relation.id);
+        if (relAttrs.length > 0) {
+          errors.push(`שגיאה: הקשר '${relation.name}' הוא מזהה (יש לו חץ עגול) אך עדיין יש לו תכונות משלו. נסה לרענן או לחבר מחדש.`);
+        }
+      }
+    });
+
+    // 5. Connectivity Check (Islands)
+    // Build adjacency list
+    const adj = {};
+    const allNodeIds = [...entities.map(e => e.id), ...relationNodes.map(r => r.id)];
+    allNodeIds.forEach(id => adj[id] = []);
+
+    relationLinks.forEach(link => {
+      if (adj[link.entity_id]) adj[link.entity_id].push(link.relation_id);
+      if (adj[link.relation_id]) adj[link.relation_id].push(link.entity_id);
+    });
+
+    const visited = new Set();
+    let components = 0;
+
+    allNodeIds.forEach(nodeId => {
+      if (!visited.has(nodeId)) {
+        components++;
+        // BFS/DFS
+        const queue = [nodeId];
+        visited.add(nodeId);
+        while (queue.length > 0) {
+          const curr = queue.shift();
+          const neighbors = adj[curr] || [];
+          neighbors.forEach(neighbor => {
+            if (!visited.has(neighbor)) {
+              visited.add(neighbor);
+              queue.push(neighbor);
+            }
+          });
+        }
+      }
+    });
+
+    if (components > 1) {
+      warnings.push(`שים לב: הדיאגרמה מכילה ${components} רכיבים נפרדים (איים). ודא שכל החלקים מחוברים כנדרש.`);
+    }
+
+    setValidationErrors(errors);
+    setValidationWarnings(warnings);
+    setShowValidationModal(true);
   };
 
   // ===== Global MouseUp Listener for Dragging =====
@@ -1291,6 +1497,23 @@ export default function Canvas() {
           >
             📝 Description
           </button>
+
+          {/* Validate Button */}
+          <button
+            onClick={validateDiagram}
+            style={{
+              height: "40px",
+              cursor: "pointer",
+              backgroundColor: "#dc3545", // Red color for validation
+              color: "white",
+              border: "none",
+              borderRadius: "5px",
+              padding: "0 15px",
+              fontWeight: "bold"
+            }}
+          >
+            ✅ Validate
+          </button>
         </div>
       </div>
 
@@ -1796,6 +2019,14 @@ export default function Canvas() {
         onClose={() => setShowDescriptionModal(false)}
         initialDescription={description}
         onSave={handleSaveDescription}
+      />
+
+      {/* Validation Modal */}
+      <ValidationModal
+        isOpen={showValidationModal}
+        onClose={() => setShowValidationModal(false)}
+        errors={validationErrors}
+        warnings={validationWarnings}
       />
     </div>
   );
