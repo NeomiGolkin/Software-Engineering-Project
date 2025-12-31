@@ -4,6 +4,7 @@ from pydantic import BaseModel
 from supabase import create_client, Client
 import os
 import logic # Import our new logic module
+import sql_converter # Import new SQL converter
 from dotenv import load_dotenv
 from typing import List, Optional, Dict, Any
 
@@ -896,4 +897,4 @@ def convert_to_erd():
 
 @app.get("/convert/sql")
 def convert_to_sql():
-    return {"text": logic.generate_sql_ddl()}
+    return {"text": sql_converter.generate_sql_ddl()}
