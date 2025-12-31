@@ -83,6 +83,11 @@ class RelationLink(BaseModel):
     role_name: str | None = None
 
 
+class DiagramMetadata(BaseModel):
+    id: str | None = None
+    description: str = ""
+
+
 # ====================
 # Helper: Recalculate Migrated Attributes
 # ====================
@@ -776,6 +781,39 @@ def delete_all_relations_endpoint():
 def get_relation_links():
     response = supabase.table("relation_links").select("*").execute()
     return response.data
+
+
+# ====================
+# Diagram Metadata
+# ====================
+@app.get("/diagram-metadata")
+def get_diagram_metadata():
+    # We assume one diagram for now, so we fetch the first row
+    response = supabase.table("diagram_metadata").select("*").limit(1).execute()
+    if response.data:
+        return response.data[0]
+    # If no metadata exists, return default
+    return {"id": None, "description": ""}
+
+
+@app.put("/diagram-metadata")
+def update_diagram_metadata(metadata: DiagramMetadata):
+    # Check if a row exists
+    res = supabase.table("diagram_metadata").select("*").limit(1).execute()
+    
+    if res.data:
+        # Update existing
+        row_id = res.data[0]["id"]
+        response = supabase.table("diagram_metadata").update({
+            "description": metadata.description
+        }).eq("id", row_id).execute()
+        return response.data[0]
+    else:
+        # Create new
+        response = supabase.table("diagram_metadata").insert({
+            "description": metadata.description
+        }).execute()
+        return response.data[0]
 
 
 @app.post("/relation-links")

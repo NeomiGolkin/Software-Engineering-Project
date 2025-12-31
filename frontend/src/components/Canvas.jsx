@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import axios from "axios";
 import RoleNameModal from "./RoleNameModal";
+import DescriptionModal from "./DescriptionModal";
 
 const ENTITY_WIDTH = 100;
 const ENTITY_HEIGHT = 50;
@@ -79,6 +80,10 @@ export default function Canvas() {
   // Recursive Relation State
   const [showRoleModal, setShowRoleModal] = useState(false);
   const [pendingRecursiveData, setPendingRecursiveData] = useState(null); // { relationId, entityId, existingLinkId }
+
+  // Diagram Description State
+  const [description, setDescription] = useState("");
+  const [showDescriptionModal, setShowDescriptionModal] = useState(false);
 
   const [showHelp, setShowHelp] = useState(false); // State for Help Modal
 
@@ -280,6 +285,21 @@ export default function Canvas() {
         setEdgeTypes(types);
       })
       .catch((err) => console.log(err));
+
+    axios
+      .get("http://localhost:8000/diagram-metadata")
+      .then((res) => setDescription(res.data.description))
+      .catch((err) => console.log("Error fetching description:", err));
+  };
+
+  const handleSaveDescription = (newDescription) => {
+    axios
+      .put("http://localhost:8000/diagram-metadata", { description: newDescription })
+      .then((res) => {
+        setDescription(res.data.description);
+        setShowDescriptionModal(false);
+      })
+      .catch((err) => console.error("Error saving description:", err));
   };
 
   // ===== Global MouseUp Listener for Dragging =====
@@ -1250,6 +1270,23 @@ export default function Canvas() {
           >
             הוראות
           </button>
+
+          {/* Description Button */}
+          <button
+            onClick={() => setShowDescriptionModal(true)}
+            style={{
+              height: "40px",
+              cursor: "pointer",
+              backgroundColor: "#007bff",
+              color: "white",
+              border: "none",
+              borderRadius: "5px",
+              padding: "0 15px",
+              fontWeight: "bold"
+            }}
+          >
+            📝 Description
+          </button>
         </div>
       </div>
 
@@ -1746,6 +1783,15 @@ export default function Canvas() {
           setShowRoleModal(false);
           setPendingRecursiveData(null);
         }}
+      />
+
+
+      {/* Description Modal */}
+      <DescriptionModal
+        isOpen={showDescriptionModal}
+        onClose={() => setShowDescriptionModal(false)}
+        initialDescription={description}
+        onSave={handleSaveDescription}
       />
     </div>
   );
