@@ -114,6 +114,54 @@ def generate_erd_description():
         if not entities:
             output += "(No entities found)"
             
+        # 5. Process Relations (Using migrated_attributes)
+        for rel in relations_res.data or []:
+            if rel.get("type") == "inheritance":
+                continue
+
+            migrated_data = rel.get("migrated_attributes")
+            if not migrated_data:
+                continue
+            
+            # Check for recursion
+            # Get all links for this relation
+            rel_links = [l for l in links.values() if l["relation_id"] == rel["id"]]
+            entity_ids = [l["entity_id"] for l in rel_links]
+            is_recursive = len(entity_ids) != len(set(entity_ids))
+
+            # migrated_attributes is a List of Lists (Configurations)
+            # We will generate a line for each configuration (usually just one)
+            for config in migrated_data:
+                rel_name = rel["name"].upper()
+                display_attrs = []
+                
+                # A. Add Migrated Attributes (Keys from connected entities)
+                for attr_obj in config:
+                    name = attr_obj["attribute_name"]
+                    
+                    # If NOT recursive, strip the prefix (EntityName. or RoleName.)
+                    if not is_recursive:
+                        prefix = attr_obj.get("role_name") or attr_obj.get("source_entity_name")
+                        if prefix and name.startswith(f"{prefix}."):
+                            name = name[len(prefix)+1:]
+
+                    if attr_obj.get("is_key"):
+                        name = f"_{name}_"
+                    display_attrs.append(name)
+                    
+                # B. Add Relation's Own Attributes
+                # Fetch attributes belonging to this relation
+                own_attrs = [a for a in attributes if a["entity_id"] == rel["id"]]
+                for attr in own_attrs:
+                    name = attr["name"]
+                    if attr.get("is_key"): # Should not happen for own attrs usually, but good to support
+                        name = f"_{name}_"
+                    display_attrs.append(name)
+                    
+                # Generate Line
+                attrs_str = ", ".join(display_attrs)
+                output += f"{rel_name}({attrs_str})\n"
+
         return output
     except Exception as e:
         print(f"Error in generate_erd_description: {e}") # Log to backend terminal

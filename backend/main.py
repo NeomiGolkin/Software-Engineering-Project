@@ -87,6 +87,26 @@ class RelationLink(BaseModel):
 class DiagramMetadata(BaseModel):
     id: str | None = None
     description: str = ""
+    erd_result: str = ""
+    is_dirty: bool = False
+
+
+# ====================
+# Helper: Mark Diagram as Dirty
+# ====================
+def mark_diagram_dirty():
+    """
+    Marks the diagram as dirty (structure changed), invalidating the cached ERD result.
+    """
+    print("--- [LOG] Marking diagram as dirty ---")
+    try:
+        # Fetch ID first
+        res = supabase.table("diagram_metadata").select("id").limit(1).execute()
+        if res.data:
+            row_id = res.data[0]["id"]
+            supabase.table("diagram_metadata").update({"is_dirty": True}).eq("id", row_id).execute()
+    except Exception as e:
+        print(f"--- [LOG] Error marking diagram dirty: {e} ---")
 
 
 # ====================
@@ -599,6 +619,7 @@ def create_entity(entity: Entity):
             raise HTTPException(status_code=500, detail="Failed to insert entity")
         
         # New entity has no attributes, so no inheritance sync needed yet.
+        mark_diagram_dirty()
         return response.data[0]
     except Exception as e:
         print(f"--- [LOG] CRITICAL ERROR in create_entity: {e} ---")
@@ -607,14 +628,45 @@ def create_entity(entity: Entity):
 
 @app.put("/entities/{entity_id}")
 def update_entity(entity_id: str, entity: Entity):
+    # Fetch current state to check for logical changes
+    # Use limit(1) instead of single() for robustness
+    current_res = supabase.table("entities").select("*").eq("id", entity_id).limit(1).execute()
+    current_data = current_res.data[0] if current_res.data else None
+
     response = supabase.table("entities").update({
         "name": entity.name,
         "is_weak": entity.is_weak,
         "x": entity.x,
         "y": entity.y
     }).eq("id", entity_id).execute()
+    
     if not response.data:
         raise HTTPException(status_code=404, detail="Entity not found")
+    
+    # Check for logical changes
+    if current_data:
+        # Handle potential None values in DB by defaulting
+        curr_name = current_data.get("name") or ""
+        new_name = entity.name or ""
+        curr_weak = current_data.get("is_weak") or False
+        new_weak = entity.is_weak or False
+
+        if curr_name != new_name or curr_weak != new_weak:
+            print(f"--- [LOG] Logical change for Entity {entity_id}: Name '{curr_name}'->'{new_name}', Weak {curr_weak}->{new_weak} ---")
+            mark_diagram_dirty()
+        else:
+            # Logical fields are the same. Check if visual fields changed (just for logging)
+            curr_x = current_data.get("x")
+            curr_y = current_data.get("y")
+            if curr_x != entity.x or curr_y != entity.y:
+                print(f"--- [LOG] Visual change only for Entity {entity_id} (Moved). NOT marking dirty. ---")
+            else:
+                print(f"--- [LOG] No change detected for Entity {entity_id}. ---")
+    else:
+        # Fallback if fetch failed
+        print("--- [WARN] Could not fetch current entity data. Marking dirty to be safe. ---")
+        mark_diagram_dirty()
+        
     return response.data[0]
 
 
@@ -639,6 +691,7 @@ def delete_all_entities():
         supabase.table("relation_nodes").delete().neq("id", "00000000-0000-0000-0000-000000000000").execute()
     except Exception: pass
 
+    mark_diagram_dirty()
     return {"message": "Deleted all data."}
 
 
@@ -678,11 +731,16 @@ def create_attribute(attribute: Attribute):
             if l.get("link_type") == "dashed":
                 sync_inheritance(l["relation_id"])
     
+    mark_diagram_dirty()
     return created_attr
 
 
 @app.put("/attributes/{attribute_id}")
 def update_attribute(attribute_id: str, attribute: Attribute):
+    # Fetch current state
+    current_res = supabase.table("attributes").select("*").eq("id", attribute_id).limit(1).execute()
+    current_data = current_res.data[0] if current_res.data else None
+
     response = supabase.table("attributes").update({
         "name": attribute.name,
         "is_key": attribute.is_key,
@@ -695,6 +753,31 @@ def update_attribute(attribute_id: str, attribute: Attribute):
     
     # Update connected relations (in case is_key changed)
     update_connected_relations_for_entity(attribute.entity_id)
+
+    # Check for logical changes
+    if current_data:
+        curr_name = current_data.get("name") or ""
+        new_name = attribute.name or ""
+        curr_key = current_data.get("is_key") or False
+        new_key = attribute.is_key or False
+        curr_origin = current_data.get("origin_entity_id")
+        new_origin = attribute.origin_entity_id
+
+        if (curr_name != new_name or 
+            curr_key != new_key or 
+            curr_origin != new_origin):
+            print(f"--- [LOG] Logical change for Attribute {attribute_id} ---")
+            mark_diagram_dirty()
+        else:
+            curr_x = current_data.get("x")
+            curr_y = current_data.get("y")
+            if curr_x != attribute.x or curr_y != attribute.y:
+                print(f"--- [LOG] Visual change only for Attribute {attribute_id} (Moved). NOT marking dirty. ---")
+            else:
+                print(f"--- [LOG] No change detected for Attribute {attribute_id}. ---")
+    else:
+        print("--- [WARN] Could not fetch current attribute data. Marking dirty to be safe. ---")
+        mark_diagram_dirty()
 
     return response.data[0]
 
@@ -713,6 +796,7 @@ def delete_attribute(attribute_id: str):
     if entity_id and was_key:
         update_connected_relations_for_entity(entity_id)
 
+    mark_diagram_dirty()
     return {"message": "Attribute deleted"}
 
 
@@ -745,6 +829,7 @@ def create_relation(node: Relation):
         if not response.data:
             raise HTTPException(status_code=500, detail="Failed to insert relation")
         
+        mark_diagram_dirty()
         return response.data[0]
     except Exception as e:
         print(f"--- [LOG] CRITICAL ERROR in create_relation: {e} ---")
@@ -753,6 +838,10 @@ def create_relation(node: Relation):
 
 @app.put("/relation-nodes/{relation_id}")
 def update_relation(relation_id: str, node: Relation):
+    # Fetch current state
+    current_res = supabase.table("relations").select("*").eq("id", relation_id).limit(1).execute()
+    current_data = current_res.data[0] if current_res.data else None
+
     # Only update name/x/y from frontend drag/rename
     # Metadata is updated via links
     response = supabase.table("relations").update({
@@ -766,12 +855,38 @@ def update_relation(relation_id: str, node: Relation):
     if not response.data:
         raise HTTPException(status_code=404, detail="Relation not found")
     
+    # Check for logical changes
+    if current_data:
+        curr_name = current_data.get("name") or ""
+        new_name = node.name or ""
+        curr_type = current_data.get("type") or "relation"
+        new_type = node.type or "relation"
+        curr_weak = current_data.get("is_weak") or False
+        new_weak = node.is_weak or False
+
+        if (curr_name != new_name or 
+            curr_type != new_type or 
+            curr_weak != new_weak):
+            print(f"--- [LOG] Logical change for Relation {relation_id} ---")
+            mark_diagram_dirty()
+        else:
+            curr_x = current_data.get("x")
+            curr_y = current_data.get("y")
+            if curr_x != node.x or curr_y != node.y:
+                print(f"--- [LOG] Visual change only for Relation {relation_id} (Moved). NOT marking dirty. ---")
+            else:
+                print(f"--- [LOG] No change detected for Relation {relation_id}. ---")
+    else:
+        print("--- [WARN] Could not fetch current relation data. Marking dirty to be safe. ---")
+        mark_diagram_dirty()
+        
     return response.data[0]
 
 
 @app.delete("/relation-nodes")
 def delete_all_relations_endpoint():
     supabase.table("relations").delete().neq("id", "00000000-0000-0000-0000-000000000000").execute()
+    mark_diagram_dirty()
     return {"message": "Deleted all relations."}
 
 
@@ -838,6 +953,7 @@ def create_relation_link(link: RelationLink):
     except Exception as e:
         print(f"--- [LOG] Error updating relation metadata: {e} ---")
 
+    mark_diagram_dirty()
     return created_link
 
 
@@ -854,6 +970,7 @@ def delete_relation_link_specific(relation_id: str, entity_id: str):
         recalculate_migrated_attributes(relation_id)
         sync_inheritance(relation_id)
         
+        mark_diagram_dirty()
         return {"message": "Link deleted"}
     except Exception as e:
         print(f"--- [LOG] Error deleting relation link: {e} ---")
@@ -880,6 +997,7 @@ def update_relation_link(link_id: str, link: RelationLink):
         recalculate_migrated_attributes(link.relation_id)
         sync_inheritance(link.relation_id)
 
+        mark_diagram_dirty()
         return response.data[0]
     except Exception as e:
         print(f"--- [LOG] Error updating relation link: {e} ---")
@@ -893,8 +1011,68 @@ def delete_all_relation_links():
 
 @app.get("/convert/erd")
 def convert_to_erd():
-    return {"text": logic.generate_erd_description()}
+    # 1. Check if dirty
+    try:
+        res = supabase.table("diagram_metadata").select("id, erd_result, is_dirty").limit(1).execute()
+        if res.data:
+            metadata = res.data[0]
+            if not metadata.get("is_dirty") and metadata.get("erd_result"):
+                print("--- [LOG] Returning cached ERD result ---")
+                return {"text": metadata["erd_result"]}
+    except Exception as e:
+        print(f"--- [LOG] Error checking cache: {e} ---")
+
+    # 2. Calculate new result
+    print("--- [LOG] Calculating new ERD result... ---")
+    text = logic.generate_erd_description()
+    print(f"--- [DEBUG] Generated ERD Text: {text} ---")
+    
+    # 3. Save to DB and clear dirty flag
+    try:
+        # Fetch ID first (if we didn't get it above or to be safe)
+        res = supabase.table("diagram_metadata").select("id").limit(1).execute()
+        if res.data:
+            row_id = res.data[0]["id"]
+            response = supabase.table("diagram_metadata").update({
+                "erd_result": text,
+                "is_dirty": False
+            }).eq("id", row_id).execute()
+            print(f"--- [DEBUG] Update Response: {response.data} ---")
+        else:
+            # Insert if not exists
+            supabase.table("diagram_metadata").insert({
+                "erd_result": text,
+                "is_dirty": False
+            }).execute()
+    except Exception as e:
+        print(f"--- [LOG] Error saving ERD result: {e} ---")
+
+    return {"text": text}
+
+
+@app.post("/convert/reset-erd")
+def reset_erd_conversion():
+    """
+    Clears the saved ERD result.
+    """
+    try:
+        res = supabase.table("diagram_metadata").select("id").limit(1).execute()
+        if res.data:
+            row_id = res.data[0]["id"]
+            supabase.table("diagram_metadata").update({
+                "erd_result": "",
+                "is_dirty": True 
+            }).eq("id", row_id).execute()
+        return {"message": "ERD result cleared"}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
 
 @app.get("/convert/sql")
 def convert_to_sql():
+<<<<<<< HEAD
     return {"text": sql_converter.generate_sql_ddl()}
+=======
+    text = logic.generate_sql_ddl()
+    return {"text": text}
+>>>>>>> 982731194d73abedc4fd03f23319ba41e26c4d74

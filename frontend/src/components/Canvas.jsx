@@ -108,12 +108,16 @@ export default function Canvas() {
   const [showConvertModal, setShowConvertModal] = useState(false);
   const [convertTitle, setConvertTitle] = useState("");
   const [convertContent, setConvertContent] = useState("");
+  const [isErdDirty, setIsErdDirty] = useState(false);
 
   const handleConvertToERD = () => {
     if (isSplitMode) {
       setIsGeneratingERD(true);
       axios.get("http://localhost:8000/convert/erd")
-        .then(res => setErdResult(res.data.text))
+        .then(res => {
+          setErdResult(res.data.text);
+          setIsErdDirty(false);
+        })
         .catch(err => setErdResult("Error generating ERD."))
         .finally(() => setIsGeneratingERD(false));
     } else {
@@ -129,6 +133,17 @@ export default function Canvas() {
           console.error("Error generating ERD:", err);
           setConvertContent("Error generating ERD.");
         });
+    }
+  };
+
+  const handleResetERD = () => {
+    if (window.confirm("האם אתה בטוח שברצונך למחוק את ההמרה?")) {
+      axios.post("http://localhost:8000/convert/reset-erd")
+        .then(() => {
+          setErdResult("");
+          setIsErdDirty(true);
+        })
+        .catch(err => console.error("Error resetting ERD:", err));
     }
   };
 
@@ -321,7 +336,11 @@ export default function Canvas() {
 
     axios
       .get("http://localhost:8000/diagram-metadata")
-      .then((res) => setDescription(res.data.description))
+      .then((res) => {
+        setDescription(res.data.description);
+        setErdResult(res.data.erd_result || "");
+        setIsErdDirty(res.data.is_dirty);
+      })
       .catch((err) => console.log("Error fetching description:", err));
   };
 
@@ -592,6 +611,7 @@ export default function Canvas() {
         .post("http://localhost:8000/entities", newEntity)
         .then((res) => {
           setEntities((prev) => [...prev, res.data]);
+          setIsErdDirty(true);
         })
         .catch((err) => console.log(err));
     } else if (type === "relation" || type === "inheritance") {
@@ -601,6 +621,7 @@ export default function Canvas() {
         .post("http://localhost:8000/relation-nodes", newNode)
         .then((res) => {
           setRelationNodes((prev) => [...prev, res.data]);
+          setIsErdDirty(true);
         })
         .catch((err) => console.log(err));
     }
@@ -616,13 +637,19 @@ export default function Canvas() {
       const name = generateUniqueName("Entity", entities);
       const newEntity = { name, x, y };
       axios.post("http://localhost:8000/entities", newEntity)
-        .then(res => setEntities(prev => [...prev, res.data]))
+        .then(res => {
+          setEntities(prev => [...prev, res.data]);
+          setIsErdDirty(true);
+        })
         .catch(console.error);
     } else if (type === "relation" || type === "inheritance") {
       const name = generateUniqueName(type === "inheritance" ? "Inheritance" : "Relation", relationNodes);
       const newNode = { name, x, y, type: type === "inheritance" ? "inheritance" : "relation" };
       axios.post("http://localhost:8000/relation-nodes", newNode)
-        .then(res => setRelationNodes(prev => [...prev, res.data]))
+        .then(res => {
+          setRelationNodes(prev => [...prev, res.data]);
+          setIsErdDirty(true);
+        })
         .catch(console.error);
     }
   };
@@ -782,6 +809,10 @@ export default function Canvas() {
         if (entity) {
           axios
             .put(`http://localhost:8000/entities/${entity.id}`, entity)
+            .then(() => {
+              // Visual change only (move) - do not mark dirty
+              console.log("Entity moved. Visual change only.");
+            })
             .catch((err) => console.log(err));
 
           // שומר גם את מיקום התכונות
@@ -798,6 +829,9 @@ export default function Canvas() {
         if (attr) {
           axios
             .put(`http://localhost:8000/attributes/${attr.id}`, attr)
+            .then(() => {
+              console.log("Attribute moved. Visual change only.");
+            })
             .catch((err) => console.log(err));
         }
       } else if (draggingType === "relation") {
@@ -805,11 +839,15 @@ export default function Canvas() {
         if (node) {
           axios
             .put(`http://localhost:8000/relation-nodes/${node.id}`, node)
+            .then(() => {
+              console.log("Relation moved. Visual change only.");
+            })
             .catch((err) => console.log(err));
 
           // Save relation attributes
           attributes.filter(a => a.entity_id === node.id).forEach(attr => {
-            axios.put(`http://localhost:8000/attributes/${attr.id}`, attr).catch(console.error);
+            axios.put(`http://localhost:8000/attributes/${attr.id}`, attr)
+              .catch(console.error);
           });
 
           // Save connected entities and their attributes
@@ -819,11 +857,13 @@ export default function Canvas() {
           connectedEntityIds.forEach(entId => {
             const ent = entities.find(e => e.id === entId);
             if (ent) {
-              axios.put(`http://localhost:8000/entities/${ent.id}`, ent).catch(console.error);
+              axios.put(`http://localhost:8000/entities/${ent.id}`, ent)
+                .catch(console.error);
             }
             // Attributes
             attributes.filter(a => a.entity_id === entId).forEach(attr => {
-              axios.put(`http://localhost:8000/attributes/${attr.id}`, attr).catch(console.error);
+              axios.put(`http://localhost:8000/attributes/${attr.id}`, attr)
+                .catch(console.error);
             });
           });
         }
@@ -881,6 +921,7 @@ export default function Canvas() {
       .post("http://localhost:8000/attributes", newAttr)
       .then((res) => {
         setAttributes((prev) => [...prev, res.data]);
+        setIsErdDirty(true);
         setContextMenu(null);
       })
       .catch((err) => console.log(err));
@@ -905,6 +946,7 @@ export default function Canvas() {
       const entity = updatedEntities.find((e) => e.id === id);
       axios
         .put(`http://localhost:8000/entities/${id}`, entity)
+        .then(() => setIsErdDirty(true))
         .catch(console.error);
     } else if (type === "attribute") {
       // Check for duplicates within the same entity
@@ -924,6 +966,7 @@ export default function Canvas() {
       const attr = updatedAttributes.find((a) => a.id === id);
       axios
         .put(`http://localhost:8000/attributes/${id}`, attr)
+        .then(() => setIsErdDirty(true))
         .catch(console.error);
     }
   };
@@ -939,6 +982,7 @@ export default function Canvas() {
     );
     axios
       .put(`http://localhost:8000/relation-nodes/${node.id}`, updatedNode)
+      .then(() => setIsErdDirty(true))
       .catch(console.error);
   };
 
@@ -961,6 +1005,7 @@ export default function Canvas() {
 
     axios
       .put(`http://localhost:8000/relation-nodes/${id}`, node)
+      .then(() => setIsErdDirty(true))
       .catch(console.error);
   };
 
@@ -979,6 +1024,7 @@ export default function Canvas() {
     );
     axios
       .put(`http://localhost:8000/attributes/${attr.id}`, updatedAttr)
+      .then(() => setIsErdDirty(true))
       .catch(console.error);
   };
 
@@ -1049,7 +1095,7 @@ export default function Canvas() {
             [res.data.id]: linkType
           }));
         }
-
+        setIsErdDirty(true);
         setActiveRelationId(null);
       })
       .catch((err) => console.log(err));
@@ -1075,6 +1121,7 @@ export default function Canvas() {
         setRelationLinks([]);
         setActiveRelationId(null);
         setContextMenu(null);
+        setIsErdDirty(true);
       });
   };
 
@@ -1148,6 +1195,7 @@ export default function Canvas() {
 
       // Send to backend
       axios.put(`http://localhost:8000/relation-links/${link.id}`, updatedLink)
+        .then(() => setIsErdDirty(true))
         .catch(err => console.error("Error updating link type:", err));
       return;
     }
@@ -1179,7 +1227,10 @@ export default function Canvas() {
     }));
 
     axios.put(`http://localhost:8000/relation-links/${link.id}`, updatedLink)
-      .then(res => console.log("[Frontend] Backend updated:", res.data))
+      .then(res => {
+        console.log("[Frontend] Backend updated:", res.data);
+        setIsErdDirty(true);
+      })
       .catch(err => console.error("Error updating link type:", err));
   };
 
@@ -1349,6 +1400,7 @@ export default function Canvas() {
               !(link.relation_id === relationId && link.entity_id === entityId)
           )
         );
+        setIsErdDirty(true);
         setContextMenu(null);
       })
       .catch((err) => console.error("Error disconnecting entity:", err));
@@ -1929,8 +1981,10 @@ export default function Canvas() {
               description={description}
               onSaveDescription={handleSaveDescription}
               onConvertERD={handleConvertToERD}
+              onResetERD={handleResetERD}
               onConvertSQL={handleConvertToSQL}
               erdResult={erdResult}
+              isErdDirty={isErdDirty}
               sqlResult={sqlResult}
               isGeneratingERD={isGeneratingERD}
               isGeneratingSQL={isGeneratingSQL}
@@ -2062,6 +2116,7 @@ export default function Canvas() {
             axios.put(`http://localhost:8000/relation-links/${existingLinkId}`, updatedLink)
               .then(() => {
                 setRelationLinks(prev => prev.map(l => l.id === existingLinkId ? updatedLink : l));
+                setIsErdDirty(true);
               })
               .catch(err => console.error("Error updating existing link role:", err));
           }
@@ -2076,6 +2131,7 @@ export default function Canvas() {
             .then((res) => {
               setRelationLinks((prev) => [...prev, res.data]);
               setEdgeTypes(prev => ({ ...prev, [res.data.id]: 'line' }));
+              setIsErdDirty(true);
             })
             .catch((err) => console.log(err));
 
