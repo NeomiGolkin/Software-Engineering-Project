@@ -889,3 +889,11 @@ def update_relation_link(link_id: str, link: RelationLink):
 def delete_all_relation_links():
     supabase.table("relation_links").delete().neq("id", "00000000-0000-0000-0000-000000000000").execute()
     return {"message": "Deleted all relation links."}
+
+@app.get("/convert/erd")
+def convert_to_erd():
+    return {"text": logic.generate_erd_description()}
+
+@app.get("/convert/sql")
+def convert_to_sql():
+    return {"text": logic.generate_sql_ddl()}

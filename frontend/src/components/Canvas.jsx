@@ -93,7 +93,7 @@ export default function Canvas() {
   const [convertContent, setConvertContent] = useState("");
 
   const handleConvertToERD = () => {
-    setConvertTitle("Convert to ERD");
+    setConvertTitle("Convert to DSD");
     setConvertContent("Generating...");
     setShowConvertModal(true);
 
@@ -102,8 +102,10 @@ export default function Canvas() {
         setConvertContent(res.data.text);
       })
       .catch(err => {
-        console.error("Error generating ERD:", err);
-        setConvertContent("Error generating ERD.");
+        console.error("Error generating DSD:", err);
+        const method = err.response ? `Status: ${err.response.status}` : "Network Error";
+        const detail = err.response?.data?.detail || err.message;
+        setConvertContent(`Error generating DSD.\n${method}\nDetails: ${detail}\n\n(Did you restart the backend server?)`);
       });
   };
 
@@ -118,7 +120,9 @@ export default function Canvas() {
       })
       .catch(err => {
         console.error("Error generating SQL:", err);
-        setConvertContent("Error generating SQL.");
+        const method = err.response ? `Status: ${err.response.status}` : "Network Error";
+        const detail = err.response?.data?.detail || err.message;
+        setConvertContent(`Error generating SQL.\n${method}\nDetails: ${detail}\n\n(Did you restart the backend server?)`);
       });
   };
   // ===== טעינה ראשונית מהשרת =====
@@ -1236,7 +1240,7 @@ export default function Canvas() {
               fontWeight: "bold"
             }}
           >
-            Convert to ERD
+            Convert to DSD
           </button>
           <button
             onClick={handleConvertToSQL}

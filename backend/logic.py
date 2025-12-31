@@ -27,16 +27,46 @@ def get_supabase_client():
 
 def generate_erd_description():
     """
-    Basic Implementation: List all Entity Names in format ENTITY(Name)
+    Implementation: List Entity Names with Attributes: ENTITY(_key_, attr1, attr2)
     """
     try:
         client = get_supabase_client()
-        response = client.table("entities").select("*").execute()
-        entities = response.data or []
         
+        # 1. Fetch Entities
+        entities_res = client.table("entities").select("*").execute()
+        entities = entities_res.data or []
+        
+        # 2. Fetch Attributes
+        attrs_res = client.table("attributes").select("*").execute()
+        attributes = attrs_res.data or []
+        
+        # 3. Group Attributes by Entity ID
+        # Format: { entity_id: [attr1, attr2...] }
+        attrs_by_entity = {}
+        for attr in attributes:
+            e_id = attr["entity_id"]
+            if e_id not in attrs_by_entity:
+                attrs_by_entity[e_id] = []
+            attrs_by_entity[e_id].append(attr)
+            
         output = ""
         for ent in entities:
-             output += f"{ent['name'].upper()}()\n"
+             ent_id = ent["id"]
+             ent_name = ent["name"].upper()
+             
+             ent_attrs = attrs_by_entity.get(ent_id, [])
+             
+             # Format attributes list
+             formatted_attrs = []
+             for attr in ent_attrs:
+                 name = attr["name"]
+                 # key logic: if is_key => _name_
+                 if attr.get("is_key", False):
+                     name = f"_{name}_"
+                 formatted_attrs.append(name)
+             
+             attrs_str = ", ".join(formatted_attrs)
+             output += f"{ent_name}({attrs_str})\n"
              
         if not entities:
             output += "(No entities found)"
