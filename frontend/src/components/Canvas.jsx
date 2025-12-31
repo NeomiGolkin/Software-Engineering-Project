@@ -4,6 +4,7 @@ import RoleNameModal from "./RoleNameModal";
 
 import DescriptionModal from "./DescriptionModal";
 import ValidationModal from "./ValidationModal";
+import Sidebar from "./Sidebar";
 
 const ENTITY_WIDTH = 100;
 const ENTITY_HEIGHT = 50;
@@ -87,6 +88,15 @@ export default function Canvas() {
   const [description, setDescription] = useState("");
   const [showDescriptionModal, setShowDescriptionModal] = useState(false);
 
+
+
+  // Split Screen State
+  const [isSplitMode, setIsSplitMode] = useState(false);
+  const [erdResult, setErdResult] = useState("");
+  const [sqlResult, setSqlResult] = useState("");
+  const [isGeneratingERD, setIsGeneratingERD] = useState(false);
+  const [isGeneratingSQL, setIsGeneratingSQL] = useState(false);
+
   // Validation State
   const [validationErrors, setValidationErrors] = useState([]);
   const [validationWarnings, setValidationWarnings] = useState([]);
@@ -100,37 +110,49 @@ export default function Canvas() {
   const [convertContent, setConvertContent] = useState("");
 
   const handleConvertToERD = () => {
-    setConvertTitle("Convert to DSD");
-    setConvertContent("Generating...");
-    setShowConvertModal(true);
+    if (isSplitMode) {
+      setIsGeneratingERD(true);
+      axios.get("http://localhost:8000/convert/erd")
+        .then(res => setErdResult(res.data.text))
+        .catch(err => setErdResult("Error generating ERD."))
+        .finally(() => setIsGeneratingERD(false));
+    } else {
+      setConvertTitle("Convert to ERD");
+      setConvertContent("Generating...");
+      setShowConvertModal(true);
 
-    axios.get("http://localhost:8000/convert/erd")
-      .then(res => {
-        setConvertContent(res.data.text);
-      })
-      .catch(err => {
-        console.error("Error generating DSD:", err);
-        const method = err.response ? `Status: ${err.response.status}` : "Network Error";
-        const detail = err.response?.data?.detail || err.message;
-        setConvertContent(`Error generating DSD.\n${method}\nDetails: ${detail}\n\n(Did you restart the backend server?)`);
-      });
+      axios.get("http://localhost:8000/convert/erd")
+        .then(res => {
+          setConvertContent(res.data.text);
+        })
+        .catch(err => {
+          console.error("Error generating ERD:", err);
+          setConvertContent("Error generating ERD.");
+        });
+    }
   };
 
   const handleConvertToSQL = () => {
-    setConvertTitle("Convert to SQL");
-    setConvertContent("Generating...");
-    setShowConvertModal(true);
+    if (isSplitMode) {
+      setIsGeneratingSQL(true);
+      axios.get("http://localhost:8000/convert/sql")
+        .then(res => setSqlResult(res.data.text))
+        .catch(err => setSqlResult("Error generating SQL."))
+        .finally(() => setIsGeneratingSQL(false));
+    } else {
+      setConvertTitle("Convert to SQL");
+      setConvertContent("Generating...");
+      setShowConvertModal(true);
 
-    axios.get("http://localhost:8000/convert/sql")
-      .then(res => {
-        setConvertContent(res.data.text);
-      })
-      .catch(err => {
-        console.error("Error generating SQL:", err);
-        const method = err.response ? `Status: ${err.response.status}` : "Network Error";
-        const detail = err.response?.data?.detail || err.message;
-        setConvertContent(`Error generating SQL.\n${method}\nDetails: ${detail}\n\n(Did you restart the backend server?)`);
-      });
+      axios.get("http://localhost:8000/convert/sql")
+        .then(res => {
+          setConvertContent(res.data.text);
+        })
+        .catch(err => {
+          console.error("Error generating SQL:", err);
+          setConvertContent("Error generating SQL.");
+        });
+    }
   };
   // ===== טעינה ראשונית מהשרת =====
   useEffect(() => {
@@ -1433,36 +1455,40 @@ export default function Canvas() {
 
         {/* Right Side Buttons */}
         <div style={{ display: "flex", gap: "10px" }}>
-          <button
-            onClick={handleConvertToERD}
-            style={{
-              height: "40px",
-              cursor: "pointer",
-              backgroundColor: "#FF9800",
-              color: "white",
-              border: "none",
-              borderRadius: "5px",
-              padding: "0 15px",
-              fontWeight: "bold"
-            }}
-          >
-            Convert to DSD
-          </button>
-          <button
-            onClick={handleConvertToSQL}
-            style={{
-              height: "40px",
-              cursor: "pointer",
-              backgroundColor: "#9C27B0",
-              color: "white",
-              border: "none",
-              borderRadius: "5px",
-              padding: "0 15px",
-              fontWeight: "bold"
-            }}
-          >
-            Convert to SQL
-          </button>
+          {!isSplitMode && (
+            <>
+              <button
+                onClick={handleConvertToERD}
+                style={{
+                  height: "40px",
+                  cursor: "pointer",
+                  backgroundColor: "#FF9800",
+                  color: "white",
+                  border: "none",
+                  borderRadius: "5px",
+                  padding: "0 15px",
+                  fontWeight: "bold"
+                }}
+              >
+                Convert to ERD
+              </button>
+              <button
+                onClick={handleConvertToSQL}
+                style={{
+                  height: "40px",
+                  cursor: "pointer",
+                  backgroundColor: "#9C27B0",
+                  color: "white",
+                  border: "none",
+                  borderRadius: "5px",
+                  padding: "0 15px",
+                  fontWeight: "bold"
+                }}
+              >
+                Convert to SQL
+              </button>
+            </>
+          )}
 
           {/* כפתור הוראות / Help Button */}
           <button
@@ -1481,22 +1507,23 @@ export default function Canvas() {
             הוראות
           </button>
 
-          {/* Description Button */}
-          <button
-            onClick={() => setShowDescriptionModal(true)}
-            style={{
-              height: "40px",
-              cursor: "pointer",
-              backgroundColor: "#007bff",
-              color: "white",
-              border: "none",
-              borderRadius: "5px",
-              padding: "0 15px",
-              fontWeight: "bold"
-            }}
-          >
-            📝 Description
-          </button>
+          {!isSplitMode && (
+            <button
+              onClick={() => setShowDescriptionModal(true)}
+              style={{
+                height: "40px",
+                cursor: "pointer",
+                backgroundColor: "#007bff",
+                color: "white",
+                border: "none",
+                borderRadius: "5px",
+                padding: "0 15px",
+                fontWeight: "bold"
+              }}
+            >
+              📝 Description
+            </button>
+          )}
 
           {/* Validate Button */}
           <button
@@ -1514,359 +1541,404 @@ export default function Canvas() {
           >
             ✅ Validate
           </button>
+
+          {/* Split Screen Toggle */}
+          <button
+            onClick={() => setIsSplitMode(!isSplitMode)}
+            style={{
+              height: "40px",
+              cursor: "pointer",
+              backgroundColor: "#6f42c1", // Purple
+              color: "white",
+              border: "none",
+              borderRadius: "5px",
+              padding: "0 15px",
+              fontWeight: "bold"
+            }}
+          >
+            {isSplitMode ? "מסך מלא" : "מסך מפוצל"}
+          </button>
         </div>
       </div>
 
       {/* קנבס */}
-      < div
-        className="canvas-container"
-        onDrop={handleDrop}
-        onDragOver={handleDragOver}
-        onDragEnter={handleDragEnter}
-        onMouseMove={handleMouseMove}
-        onMouseUp={handleMouseUp}
-        style={{
-          border: "2px solid #ccc",
-          flex: 1, // Full height
-          margin: "10px",
-          position: "relative",
-          userSelect: "none",
-          overflow: "hidden",
-          backgroundColor: "#f4f4f4", // Light background
-        }}
-      >
-        {/* SVG – כל הקווים */}
-        < svg
+      {/* Main Content Area (Flex Container) */}
+      <div style={{
+        display: "flex",
+        flex: 1,
+        overflow: "hidden", // Prevent outer scroll
+        height: "calc(100vh - 60px)" // Adjust for toolbar height
+      }}>
+
+        {/* Canvas Area */}
+        <div
+          className="canvas-container"
+          onDrop={handleDrop}
+          onDragOver={handleDragOver}
+          onDragEnter={handleDragEnter}
+          onMouseMove={handleMouseMove}
+          onMouseUp={handleMouseUp}
           style={{
-            position: "absolute",
-            top: 0,
-            left: 0,
-            width: "100%",
+            flex: isSplitMode ? "0 0 75%" : "1 1 100%",
+            width: isSplitMode ? "75%" : "100%",
             height: "100%",
-            pointerEvents: "none",
+            position: "relative",
+            backgroundColor: "#f0f0f0",
+            overflow: "auto", // Allow scrolling if canvas is larger
+            transition: "width 0.3s ease"
           }}
         >
-          <defs>
-            <marker
-              id="triangle"
-              markerWidth="12"
-              markerHeight="12"
-              refX="12"
-              refY="6"
-              orient="auto"
-            >
-              <path d="M0,0 L0,12 L12,6 z" fill="black" />
-            </marker>
-            <marker
-              id="circle"
-              markerWidth="12"
-              markerHeight="12"
-              refX="6"
-              refY="6"
-              orient="auto"
-            >
-              <path d="M0,0 A6,6 0 0,1 0,12 Z" fill="#222" stroke="none" />
-              <path d="M0,0 A6,6 0 0,1 0,12" fill="none" stroke="black" strokeWidth="2" />
-            </marker>
-          </defs>
-          <g style={{ pointerEvents: "auto" }}>
-            {renderAttributeLines()}
-            {renderRelationLines()}
-          </g>
-        </svg >
 
-        {/* תכונות */}
-        {
-          attributes.map((attr) => {
-            // Hide inherited attributes
-            if (attr.origin_entity_id) return null;
+          {/* SVG – כל הקווים */}
+          < svg
+            style={{
+              position: "absolute",
+              top: 0,
+              left: 0,
+              width: "100%",
+              height: "100%",
+              pointerEvents: "none",
+            }}
+          >
+            <defs>
+              <marker
+                id="triangle"
+                markerWidth="12"
+                markerHeight="12"
+                refX="12"
+                refY="6"
+                orient="auto"
+              >
+                <path d="M0,0 L0,12 L12,6 z" fill="black" />
+              </marker>
+              <marker
+                id="circle"
+                markerWidth="12"
+                markerHeight="12"
+                refX="6"
+                refY="6"
+                orient="auto"
+              >
+                <path d="M0,0 A6,6 0 0,1 0,12 Z" fill="#222" stroke="none" />
+                <path d="M0,0 A6,6 0 0,1 0,12" fill="none" stroke="black" strokeWidth="2" />
+              </marker>
+            </defs>
+            <g style={{ pointerEvents: "auto" }}>
+              {renderAttributeLines()}
+              {renderRelationLines()}
+            </g>
+          </svg >
 
-            return (
+          {/* תכונות */}
+          {
+            attributes.map((attr) => {
+              // Hide inherited attributes
+              if (attr.origin_entity_id) return null;
+
+              return (
+                <div
+                  key={attr.id}
+                  onMouseDown={(e) => startDrag(e, attr.id, "attribute")}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    handleToggleKey(attr);
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    handleRename(attr.id, "attribute", attr.name);
+                  }}
+                  style={{
+                    position: "absolute",
+                    left: attr.x,
+                    top: attr.y,
+                    width: ATTR_WIDTH,
+                    height: ATTR_HEIGHT,
+                    borderRadius: "50%", // Ellipse shape
+                    border: "1px solid black",
+                    backgroundColor: "white",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    cursor: "grab",
+                    textDecoration: attr.is_key ? "underline" : "none",
+                    fontSize: "12px",
+                    zIndex: 15,
+                    boxShadow: "1px 1px 3px rgba(0,0,0,0.3)"
+                  }}
+                >
+                  {attr.name}
+                </div>
+              );
+            })
+          }
+
+          {/* ישויות */}
+          {
+            entities.map((entity) => (
               <div
-                key={attr.id}
-                onMouseDown={(e) => startDrag(e, attr.id, "attribute")}
+                key={entity.id}
+                onMouseDown={(e) => startDrag(e, entity.id, "entity")}
                 onDoubleClick={(e) => {
                   e.stopPropagation();
-                  handleToggleKey(attr);
+                  handleToggleWeakEntity(entity);
                 }}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  handleRename(attr.id, "attribute", attr.name);
-                }}
+                onContextMenu={(e) => handleContextMenu(e, entity.id, "entity")}
+                onClick={(e) => handleEntityClickForRelation(entity.id, e)}
                 style={{
                   position: "absolute",
-                  left: attr.x,
-                  top: attr.y,
-                  width: ATTR_WIDTH,
-                  height: ATTR_HEIGHT,
-                  borderRadius: "50%", // Ellipse shape
+                  left: entity.x,
+                  top: entity.y,
+                  width: ENTITY_WIDTH,
+                  height: ENTITY_HEIGHT,
+                  backgroundColor: "lightgreen",
                   border: "1px solid black",
-                  backgroundColor: "white",
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "center",
                   cursor: "grab",
-                  textDecoration: attr.is_key ? "underline" : "none",
-                  fontSize: "12px",
-                  zIndex: 15,
-                  boxShadow: "1px 1px 3px rgba(0,0,0,0.3)"
+                  zIndex: 10,
+                  boxShadow: "2px 2px 5px rgba(0,0,0,0.3)"
                 }}
               >
-                {attr.name}
-              </div>
-            );
-          })
-        }
-
-        {/* ישויות */}
-        {
-          entities.map((entity) => (
-            <div
-              key={entity.id}
-              onMouseDown={(e) => startDrag(e, entity.id, "entity")}
-              onDoubleClick={(e) => {
-                e.stopPropagation();
-                handleToggleWeakEntity(entity);
-              }}
-              onContextMenu={(e) => handleContextMenu(e, entity.id, "entity")}
-              onClick={(e) => handleEntityClickForRelation(entity.id, e)}
-              style={{
-                position: "absolute",
-                left: entity.x,
-                top: entity.y,
-                width: ENTITY_WIDTH,
-                height: ENTITY_HEIGHT,
-                backgroundColor: "lightgreen",
-                border: "1px solid black",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                cursor: "grab",
-                zIndex: 10,
-                boxShadow: "2px 2px 5px rgba(0,0,0,0.3)"
-              }}
-            >
-              {/* Inner Rectangle for Weak Entity */}
-              {entity.is_weak && (
-                <div
-                  style={{
-                    position: "absolute",
-                    top: "4px",
-                    left: "4px",
-                    right: "4px",
-                    bottom: "4px",
-                    border: "1px solid black",
-                    pointerEvents: "none"
-                  }}
-                />
-              )}
-              {entity.name}
-            </div>
-          ))
-        }
-
-        {/* קשרים (מעויינים / משולשים) */}
-        {relationNodes.map((node) => (
-          <div
-            key={node.id}
-            onMouseDown={(e) => startDrag(e, node.id, "relation")}
-            onClick={(e) => handleRelationNodeClick(node.id, e)}
-            onContextMenu={(e) => handleContextMenu(e, node.id, "relation")}
-            style={{
-              position: "absolute",
-              left: node.x,
-              top: node.y,
-              width: RELATION_SIZE,
-              height: RELATION_SIZE,
-              cursor: "grab",
-              zIndex: 10,
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-            }}
-          >
-            {node.type === 'inheritance' ? (
-              // משולש
-              <div style={{ position: 'relative', width: '100%', height: '100%' }}>
-                <svg width={RELATION_SIZE} height={RELATION_SIZE} viewBox="0 0 100 100" style={{ overflow: 'visible' }}>
-                  <polygon points="50,0 100,100 0,100" fill="#a4c2f4" stroke="black" strokeWidth="2" />
-                </svg>
-                <div style={{
-                  position: 'absolute',
-                  top: '110%',
-                  left: '50%',
-                  transform: 'translateX(-50%)',
-                  fontSize: '12px',
-                  whiteSpace: 'nowrap'
-                }}>
-                  {node.name}
-                </div>
-              </div>
-            ) : (
-              // מעויין
-              <div
-                style={{
-                  width: "100%",
-                  height: "100%",
-                  backgroundColor: activeRelationId === node.id ? "#ffecb3" : "#ffd966",
-                  transform: "rotate(45deg)",
-                  border: activeRelationId === node.id
-                    ? "2px solid orange"
-                    : "2px solid black",
-                  boxShadow: activeRelationId === node.id ? "0 0 10px blue" : "none",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  position: "relative" // Ensure inner div is positioned relative to this
-                }}
-                onDoubleClick={(e) => {
-                  e.stopPropagation();
-                  handleToggleWeakRelation(node);
-                }}
-              >
-                {/* Inner Diamond for Weak Relation */}
-                {node.is_weak && (
+                {/* Inner Rectangle for Weak Entity */}
+                {entity.is_weak && (
                   <div
                     style={{
                       position: "absolute",
-                      top: "6px",
-                      left: "6px",
-                      right: "6px",
-                      bottom: "6px",
+                      top: "4px",
+                      left: "4px",
+                      right: "4px",
+                      bottom: "4px",
                       border: "1px solid black",
                       pointerEvents: "none"
                     }}
                   />
                 )}
-
-                <div
-                  style={{
-                    transform: "rotate(-45deg)",
-                    textAlign: "center",
-                    fontSize: "12px",
-                    width: "100%",
-                    overflow: "hidden",
-                    wordWrap: "break-word",
-                  }}
-                >
-                  {node.name}
-                </div>
+                {entity.name}
               </div>
-            )}
-          </div>
-        ))}
+            ))
+          }
 
-        {/* תפריט הקשר לישות */}
-        {
-          contextMenu && (
+          {/* קשרים (מעויינים / משולשים) */}
+          {relationNodes.map((node) => (
             <div
+              key={node.id}
+              onMouseDown={(e) => startDrag(e, node.id, "relation")}
+              onClick={(e) => handleRelationNodeClick(node.id, e)}
+              onContextMenu={(e) => handleContextMenu(e, node.id, "relation")}
               style={{
                 position: "absolute",
-                top: contextMenu.y,
-                left: contextMenu.x,
-                backgroundColor: "white",
-                border: "1px solid #ccc",
-                boxShadow: "2px 2px 5px rgba(0,0,0,0.2)",
-                zIndex: 1000,
+                left: node.x,
+                top: node.y,
+                width: RELATION_SIZE,
+                height: RELATION_SIZE,
+                cursor: "grab",
+                zIndex: 10,
                 display: "flex",
-                flexDirection: "column",
+                alignItems: "center",
+                justifyContent: "center",
               }}
             >
-              {/* Only show "Add Attribute" if NOT Inheritance */
-                (() => {
-                  if (contextMenu.targetType === "entity") return true;
-                  if (contextMenu.targetType === "relation") {
-                    const node = relationNodes.find(r => r.id === contextMenu.targetId);
-                    return node && node.type !== "inheritance";
-                  }
-                  return false;
-                })() && (
-                  <button
-                    onClick={handleAddAttribute}
+              {node.type === 'inheritance' ? (
+                // משולש
+                <div style={{ position: 'relative', width: '100%', height: '100%' }}>
+                  <svg width={RELATION_SIZE} height={RELATION_SIZE} viewBox="0 0 100 100" style={{ overflow: 'visible' }}>
+                    <polygon points="50,0 100,100 0,100" fill="#a4c2f4" stroke="black" strokeWidth="2" />
+                  </svg>
+                  <div style={{
+                    position: 'absolute',
+                    top: '110%',
+                    left: '50%',
+                    transform: 'translateX(-50%)',
+                    fontSize: '12px',
+                    whiteSpace: 'nowrap'
+                  }}>
+                    {node.name}
+                  </div>
+                </div>
+              ) : (
+                // מעויין
+                <div
+                  style={{
+                    width: "100%",
+                    height: "100%",
+                    backgroundColor: activeRelationId === node.id ? "#ffecb3" : "#ffd966",
+                    transform: "rotate(45deg)",
+                    border: activeRelationId === node.id
+                      ? "2px solid orange"
+                      : "2px solid black",
+                    boxShadow: activeRelationId === node.id ? "0 0 10px blue" : "none",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    position: "relative" // Ensure inner div is positioned relative to this
+                  }}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    handleToggleWeakRelation(node);
+                  }}
+                >
+                  {/* Inner Diamond for Weak Relation */}
+                  {node.is_weak && (
+                    <div
+                      style={{
+                        position: "absolute",
+                        top: "6px",
+                        left: "6px",
+                        right: "6px",
+                        bottom: "6px",
+                        border: "1px solid black",
+                        pointerEvents: "none"
+                      }}
+                    />
+                  )}
+
+                  <div
                     style={{
-                      padding: "5px 10px",
-                      cursor: "pointer",
-                      border: "none",
-                      background: "transparent",
-                      textAlign: "left",
+                      transform: "rotate(-45deg)",
+                      textAlign: "center",
+                      fontSize: "12px",
+                      width: "100%",
+                      overflow: "hidden",
+                      wordWrap: "break-word",
                     }}
                   >
-                    הוסף תכונה
-                  </button>
-                )
-              }
-              <button
-                onClick={() => {
-                  if (contextMenu.targetType === "entity") {
-                    const ent = entities.find((e) => e.id === contextMenu.targetId);
-                    if (ent) handleRename(ent.id, "entity", ent.name);
-                  } else if (contextMenu.targetType === "relation") {
-                    const rel = relationNodes.find(
-                      (r) => r.id === contextMenu.targetId
-                    );
-                    if (rel) handleRenameRelationNode(rel.id, rel.name);
-                  }
-                  setContextMenu(null);
-                }}
-                style={{
-                  padding: "5px 10px",
-                  cursor: "pointer",
-                  border: "none",
-                  background: "transparent",
-                  textAlign: "left",
-                }}
-              >
-                שנה שם
-              </button>
-
-              {/* Disconnect Options for Relations */}
-              {contextMenu.targetType === "relation" && (
-                <>
-                  <hr style={{ margin: "2px 0" }} />
-                  <div style={{ padding: "5px 10px", fontWeight: "bold", fontSize: "12px", color: "#666" }}>Disconnect:</div>
-                  {relationLinks
-                    .filter(link => link.relation_id === contextMenu.targetId)
-                    .map(link => {
-                      const ent = entities.find(e => e.id === link.entity_id);
-                      if (!ent) return null;
-                      return (
-                        <button
-                          key={link.entity_id}
-                          onClick={() => handleDisconnect(contextMenu.targetId, link.entity_id)}
-                          style={{
-                            padding: "5px 10px",
-                            cursor: "pointer",
-                            border: "none",
-                            background: "transparent",
-                            textAlign: "left",
-                            color: "red"
-                          }}
-                        >
-                          {ent.name}
-                        </button>
-                      );
-                    })
-                  }
-                </>
+                    {node.name}
+                  </div>
+                </div>
               )}
+            </div>
+          ))}
 
-              <button
-                onClick={() => setContextMenu(null)}
+          {/* תפריט הקשר לישות */}
+          {
+            contextMenu && (
+              <div
                 style={{
-                  padding: "5px 10px",
-                  cursor: "pointer",
-                  border: "none",
-                  background: "transparent",
-                  textAlign: "left",
-                  borderTop: "1px solid #eee",
+                  position: "absolute",
+                  top: contextMenu.y,
+                  left: contextMenu.x,
+                  backgroundColor: "white",
+                  border: "1px solid #ccc",
+                  boxShadow: "2px 2px 5px rgba(0,0,0,0.2)",
+                  zIndex: 1000,
+                  display: "flex",
+                  flexDirection: "column",
                 }}
               >
-                Cancel
-              </button>
-            </div>
-          )
-        }
-      </div >
+                {/* Only show "Add Attribute" if NOT Inheritance */
+                  (() => {
+                    if (contextMenu.targetType === "entity") return true;
+                    if (contextMenu.targetType === "relation") {
+                      const node = relationNodes.find(r => r.id === contextMenu.targetId);
+                      return node && node.type !== "inheritance";
+                    }
+                    return false;
+                  })() && (
+                    <button
+                      onClick={handleAddAttribute}
+                      style={{
+                        padding: "5px 10px",
+                        cursor: "pointer",
+                        border: "none",
+                        background: "transparent",
+                        textAlign: "left",
+                      }}
+                    >
+                      הוסף תכונה
+                    </button>
+                  )
+                }
+                <button
+                  onClick={() => {
+                    if (contextMenu.targetType === "entity") {
+                      const ent = entities.find((e) => e.id === contextMenu.targetId);
+                      if (ent) handleRename(ent.id, "entity", ent.name);
+                    } else if (contextMenu.targetType === "relation") {
+                      const rel = relationNodes.find(
+                        (r) => r.id === contextMenu.targetId
+                      );
+                      if (rel) handleRenameRelationNode(rel.id, rel.name);
+                    }
+                    setContextMenu(null);
+                  }}
+                  style={{
+                    padding: "5px 10px",
+                    cursor: "pointer",
+                    border: "none",
+                    background: "transparent",
+                    textAlign: "left",
+                  }}
+                >
+                  שנה שם
+                </button>
+
+                {/* Disconnect Options for Relations */}
+                {contextMenu.targetType === "relation" && (
+                  <>
+                    <hr style={{ margin: "2px 0" }} />
+                    <div style={{ padding: "5px 10px", fontWeight: "bold", fontSize: "12px", color: "#666" }}>Disconnect:</div>
+                    {relationLinks
+                      .filter(link => link.relation_id === contextMenu.targetId)
+                      .map(link => {
+                        const ent = entities.find(e => e.id === link.entity_id);
+                        if (!ent) return null;
+                        return (
+                          <button
+                            key={link.entity_id}
+                            onClick={() => handleDisconnect(contextMenu.targetId, link.entity_id)}
+                            style={{
+                              padding: "5px 10px",
+                              cursor: "pointer",
+                              border: "none",
+                              background: "transparent",
+                              textAlign: "left",
+                              color: "red"
+                            }}
+                          >
+                            {ent.name}
+                          </button>
+                        );
+                      })
+                    }
+                  </>
+                )}
+
+                <button
+                  onClick={() => setContextMenu(null)}
+                  style={{
+                    padding: "5px 10px",
+                    cursor: "pointer",
+                    border: "none",
+                    background: "transparent",
+                    textAlign: "left",
+                    borderTop: "1px solid #eee",
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+            )
+          }
+        </div>
+
+        {/* Sidebar (Right Pane) */}
+        {isSplitMode && (
+          <div style={{ width: "25%", height: "100%" }}>
+            <Sidebar
+              description={description}
+              onSaveDescription={handleSaveDescription}
+              onConvertERD={handleConvertToERD}
+              onConvertSQL={handleConvertToSQL}
+              erdResult={erdResult}
+              sqlResult={sqlResult}
+              isGeneratingERD={isGeneratingERD}
+              isGeneratingSQL={isGeneratingSQL}
+            />
+          </div>
+        )}
+
+      </div>
       {/* Help Modal */}
       {showHelp && (
         <div style={{
