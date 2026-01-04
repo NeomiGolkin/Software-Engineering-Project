@@ -412,6 +412,8 @@ def sync_circle_logic(relation_id: str):
         # 1. Get all links
         links_res = supabase.table("relation_links").select("*").eq("relation_id", relation_id).execute()
         links = links_res.data or []
+        # Sort links deterministically by ID to ensure stable Target/Source choices in symmetric cases
+        links.sort(key=lambda x: x["id"])
         
         circle_links = [l for l in links if l.get("link_type") == "circle"]
         
@@ -444,7 +446,24 @@ def sync_circle_logic(relation_id: str):
         
         source_links = [l for l in links if l.get("link_type") != "circle"]
         
-        if not source_links:
+        if len(circle_links) >= 2 and not source_links:
+            # --- SYMMETRIC CIRCLE MODE (N-WAY) ---
+            # All N connected entities have circle arrows.
+            # Requirement: Arbitrarily choose ONE entity to be the 'Target' (Provider).
+            # All others become 'Source' (Absorber).
+            
+            print(f"--- [DEBUG] Symmetric Circle Detected ({len(circle_links)}-Way). Arbitrarily choosing one side as Provider, others as Absorbers. ---")
+            
+            # Treat circle_links[0] as our "Target" (Provider) - The one giving the key
+            # Treat circle_links[1:] as our "Sources" (Absorbers) - The ones receiving the key
+            
+            fake_target_link = circle_links[0]
+            new_sources = circle_links[1:]
+            
+            circle_links = [fake_target_link]
+            source_links = new_sources
+            
+        elif not source_links:
             print("--- [LOG] Circle arrow requires at least one source entity (solid/triangle) ---")
             return
             
@@ -1070,9 +1089,4 @@ def reset_erd_conversion():
 
 @app.get("/convert/sql")
 def convert_to_sql():
-<<<<<<< HEAD
     return {"text": sql_converter.generate_sql_ddl()}
-=======
-    text = logic.generate_sql_ddl()
-    return {"text": text}
->>>>>>> 982731194d73abedc4fd03f23319ba41e26c4d74
