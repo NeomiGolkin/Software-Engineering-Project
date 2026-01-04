@@ -88,7 +88,9 @@ class DiagramMetadata(BaseModel):
     id: str | None = None
     description: str = ""
     erd_result: str = ""
-    is_dirty: bool = False
+    sql_result: str = ""
+    is_erd_dirty: bool = True
+    is_sql_dirty: bool = True
 
 
 # ====================
@@ -104,7 +106,12 @@ def mark_diagram_dirty():
         res = supabase.table("diagram_metadata").select("id").limit(1).execute()
         if res.data:
             row_id = res.data[0]["id"]
-            supabase.table("diagram_metadata").update({"is_dirty": True}).eq("id", row_id).execute()
+        if res.data:
+            row_id = res.data[0]["id"]
+            supabase.table("diagram_metadata").update({
+                "is_erd_dirty": True,
+                "is_sql_dirty": True
+            }).eq("id", row_id).execute()
     except Exception as e:
         print(f"--- [LOG] Error marking diagram dirty: {e} ---")
 
@@ -1032,10 +1039,11 @@ def delete_all_relation_links():
 def convert_to_erd():
     # 1. Check if dirty
     try:
-        res = supabase.table("diagram_metadata").select("id, erd_result, is_dirty").limit(1).execute()
+
+        res = supabase.table("diagram_metadata").select("id, erd_result, is_erd_dirty").limit(1).execute()
         if res.data:
             metadata = res.data[0]
-            if not metadata.get("is_dirty") and metadata.get("erd_result"):
+            if not metadata.get("is_erd_dirty") and metadata.get("erd_result"):
                 print("--- [LOG] Returning cached ERD result ---")
                 return {"text": metadata["erd_result"]}
     except Exception as e:
@@ -1054,14 +1062,14 @@ def convert_to_erd():
             row_id = res.data[0]["id"]
             response = supabase.table("diagram_metadata").update({
                 "erd_result": text,
-                "is_dirty": False
+                "is_erd_dirty": False
             }).eq("id", row_id).execute()
             print(f"--- [DEBUG] Update Response: {response.data} ---")
         else:
             # Insert if not exists
             supabase.table("diagram_metadata").insert({
                 "erd_result": text,
-                "is_dirty": False
+                "is_erd_dirty": False
             }).execute()
     except Exception as e:
         print(f"--- [LOG] Error saving ERD result: {e} ---")
@@ -1080,7 +1088,7 @@ def reset_erd_conversion():
             row_id = res.data[0]["id"]
             supabase.table("diagram_metadata").update({
                 "erd_result": "",
-                "is_dirty": True 
+                "is_erd_dirty": True 
             }).eq("id", row_id).execute()
         return {"message": "ERD result cleared"}
     except Exception as e:
@@ -1089,4 +1097,35 @@ def reset_erd_conversion():
 
 @app.get("/convert/sql")
 def convert_to_sql():
-    return {"text": sql_converter.generate_sql_ddl()}
+    # 1. Check if dirty
+    try:
+        res = supabase.table("diagram_metadata").select("id, sql_result, is_sql_dirty").limit(1).execute()
+        if res.data:
+            metadata = res.data[0]
+            if not metadata.get("is_sql_dirty") and metadata.get("sql_result"):
+                print("--- [LOG] Returning cached SQL result ---")
+                return {"text": metadata["sql_result"]}
+    except Exception as e:
+        print(f"--- [LOG] Error checking SQL cache: {e} ---")
+
+    text = sql_converter.generate_sql_ddl()
+    
+    # Update is_sql_dirty flag to False and save result
+    try:
+        res = supabase.table("diagram_metadata").select("id").limit(1).execute()
+        if res.data:
+            row_id = res.data[0]["id"]
+            supabase.table("diagram_metadata").update({
+                "sql_result": text,
+                "is_sql_dirty": False
+            }).eq("id", row_id).execute()
+        else:
+             # Insert if not exists
+            supabase.table("diagram_metadata").insert({
+                "sql_result": text,
+                "is_sql_dirty": False
+            }).execute()
+    except Exception as e:
+        print(f"--- [LOG] Error updating dirty flag for SQL: {e} ---")
+
+    return {"text": text}

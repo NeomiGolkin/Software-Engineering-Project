@@ -107,8 +107,9 @@ export default function Canvas() {
   // Conversion Modal State
   const [showConvertModal, setShowConvertModal] = useState(false);
   const [convertTitle, setConvertTitle] = useState("");
-  const [convertContent, setConvertContent] = useState("");
+
   const [isErdDirty, setIsErdDirty] = useState(false);
+  const [isSqlDirty, setIsSqlDirty] = useState(false);
 
   const handleConvertToERD = () => {
     if (isSplitMode) {
@@ -151,7 +152,11 @@ export default function Canvas() {
     if (isSplitMode) {
       setIsGeneratingSQL(true);
       axios.get("http://localhost:8000/convert/sql")
-        .then(res => setSqlResult(res.data.text))
+        .then(res => {
+          setSqlResult(res.data.text);
+
+          setIsSqlDirty(false);
+        })
         .catch(err => setSqlResult("Error generating SQL."))
         .finally(() => setIsGeneratingSQL(false));
     } else {
@@ -162,6 +167,7 @@ export default function Canvas() {
       axios.get("http://localhost:8000/convert/sql")
         .then(res => {
           setConvertContent(res.data.text);
+          setIsSqlDirty(false);
         })
         .catch(err => {
           console.error("Error generating SQL:", err);
@@ -338,8 +344,11 @@ export default function Canvas() {
       .get("http://localhost:8000/diagram-metadata")
       .then((res) => {
         setDescription(res.data.description);
+
         setErdResult(res.data.erd_result || "");
-        setIsErdDirty(res.data.is_dirty);
+        setSqlResult(res.data.sql_result || "");
+        setIsErdDirty(res.data.is_erd_dirty);
+        setIsSqlDirty(res.data.is_sql_dirty);
       })
       .catch((err) => console.log("Error fetching description:", err));
   };
@@ -612,6 +621,7 @@ export default function Canvas() {
         .then((res) => {
           setEntities((prev) => [...prev, res.data]);
           setIsErdDirty(true);
+          setIsSqlDirty(true);
         })
         .catch((err) => console.log(err));
     } else if (type === "relation" || type === "inheritance") {
@@ -622,6 +632,7 @@ export default function Canvas() {
         .then((res) => {
           setRelationNodes((prev) => [...prev, res.data]);
           setIsErdDirty(true);
+          setIsSqlDirty(true);
         })
         .catch((err) => console.log(err));
     }
@@ -640,6 +651,7 @@ export default function Canvas() {
         .then(res => {
           setEntities(prev => [...prev, res.data]);
           setIsErdDirty(true);
+          setIsSqlDirty(true);
         })
         .catch(console.error);
     } else if (type === "relation" || type === "inheritance") {
@@ -649,6 +661,7 @@ export default function Canvas() {
         .then(res => {
           setRelationNodes(prev => [...prev, res.data]);
           setIsErdDirty(true);
+          setIsSqlDirty(true);
         })
         .catch(console.error);
     }
@@ -1195,7 +1208,10 @@ export default function Canvas() {
 
       // Send to backend
       axios.put(`http://localhost:8000/relation-links/${link.id}`, updatedLink)
-        .then(() => setIsErdDirty(true))
+        .then(() => {
+          setIsErdDirty(true);
+          setIsSqlDirty(true);
+        })
         .catch(err => console.error("Error updating link type:", err));
       return;
     }
@@ -1230,6 +1246,7 @@ export default function Canvas() {
       .then(res => {
         console.log("[Frontend] Backend updated:", res.data);
         setIsErdDirty(true);
+        setIsSqlDirty(true);
       })
       .catch(err => console.error("Error updating link type:", err));
   };
@@ -1401,6 +1418,7 @@ export default function Canvas() {
           )
         );
         setIsErdDirty(true);
+        setIsSqlDirty(true);
         setContextMenu(null);
       })
       .catch((err) => console.error("Error disconnecting entity:", err));
@@ -1988,6 +2006,7 @@ export default function Canvas() {
               sqlResult={sqlResult}
               isGeneratingERD={isGeneratingERD}
               isGeneratingSQL={isGeneratingSQL}
+              isSqlDirty={isSqlDirty}
             />
           </div>
         )}
