@@ -18,7 +18,7 @@ def get_supabase_client():
     supabase = create_client(url, key)
     return supabase
 
-def generate_sql_ddl():
+def generate_sql_ddl(diagram_id: str):
     """
     Generates SQL Create Table statements from the ERD.
     Step 1: Entities and IDs.
@@ -28,20 +28,20 @@ def generate_sql_ddl():
         client = get_supabase_client()
         
         # Fetch entities
-        ent_res = client.table("entities").select("*").execute()
+        ent_res = client.table("entities").select("*").eq("diagram_id", diagram_id).execute()
         entities = ent_res.data or []
         
         # Fetch attributes
-        attr_res = client.table("attributes").select("*").execute()
+        attr_res = client.table("attributes").select("*").eq("diagram_id", diagram_id).execute()
         attributes = attr_res.data or []
         
         # Map Entity ID -> sanitized Table Name
         ent_map = {e["id"]: e["name"].strip().replace(" ", "_").upper() for e in entities}
         
         # Fetch necessary tables for Special Attributes
-        special_res = client.table("special_attributes").select("*").execute()
-        relation_links_res = client.table("relation_links").select("*").execute()
-        relations_res = client.table("relations").select("*").execute()
+        special_res = client.table("special_attributes").select("*").eq("diagram_id", diagram_id).execute()
+        relation_links_res = client.table("relation_links").select("*").eq("diagram_id", diagram_id).execute()
+        relations_res = client.table("relations").select("*").eq("diagram_id", diagram_id).execute()
         
         special_attrs = special_res.data or []
         links = {l["id"]: l for l in (relation_links_res.data or [])}

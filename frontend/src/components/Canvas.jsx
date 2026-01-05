@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import axios from "axios";
+import { useParams, useNavigate, useLocation } from "react-router-dom";
+import { toPng } from 'html-to-image';
 import RoleNameModal from "./RoleNameModal";
 
 import DescriptionModal from "./DescriptionModal";
@@ -62,6 +64,9 @@ const HELP_TEXT = `
 // ==========================================
 
 export default function Canvas() {
+  const { id: diagramId } = useParams();
+  const navigate = useNavigate();
+  const location = useLocation();
   const [entities, setEntities] = useState([]);
   const [attributes, setAttributes] = useState([]);
   const [relationNodes, setRelationNodes] = useState([]);   // המעויינים
@@ -84,7 +89,8 @@ export default function Canvas() {
   const [showRoleModal, setShowRoleModal] = useState(false);
   const [pendingRecursiveData, setPendingRecursiveData] = useState(null); // { relationId, entityId, existingLinkId }
 
-  // Diagram Description State
+  // Diagram Name & Description State
+  const [diagramName, setDiagramName] = useState("New Diagram");
   const [description, setDescription] = useState("");
   const [showDescriptionModal, setShowDescriptionModal] = useState(false);
 
@@ -111,10 +117,103 @@ export default function Canvas() {
   const [isErdDirty, setIsErdDirty] = useState(false);
   const [isSqlDirty, setIsSqlDirty] = useState(false);
 
+  // Canvas ref for screenshot capture
+  const canvasAreaRef = useRef(null);
+  const hasRenderedRef = useRef(false); // Track if component has rendered at least once with content
+
+  // ===== Screenshot Capture Functions =====
+  const capturePreview = async () => {
+    if (!canvasAreaRef.current) {
+      console.log("[Preview] Canvas ref not available");
+      return null;
+    }
+
+    // Check if diagram has any content
+    const hasContent = entities.length > 0 || relationNodes.length > 0;
+    if (!hasContent) {
+      console.log("[Preview] Diagram is empty, skipping capture");
+      return null;
+    }
+
+    try {
+      console.log("[Preview] Capturing screenshot...");
+      const dataUrl = await toPng(canvasAreaRef.current, {
+        quality: 1.0,  // Maximum quality
+        pixelRatio: 5, // Ultra-high quality - 5x resolution
+        cacheBust: true
+      });
+      return dataUrl;
+    } catch (error) {
+      console.error("[Preview] Error capturing screenshot:", error);
+      return null;
+    }
+  };
+
+  const uploadPreview = async () => {
+    try {
+      const imageData = await capturePreview();
+      if (!imageData) {
+        console.log("[Preview] No image data to upload");
+        return;
+      }
+
+      console.log("[Preview] Uploading preview image...");
+
+      // Use sendBeacon for reliable upload during page unload/navigation
+      // It's synchronous and guaranteed to complete even if page is unloading
+      const blob = await fetch(imageData).then(r => r.blob());
+      const formData = new FormData();
+      formData.append('image_data', imageData);
+
+      // Try sendBeacon first (for navigation scenarios)
+      const beaconUrl = `http://localhost:8000/diagrams/${diagramId}/preview`;
+      const success = navigator.sendBeacon(
+        beaconUrl,
+        JSON.stringify({ image_data: imageData })
+      );
+
+      if (success) {
+        console.log("[Preview] Preview uploaded via sendBeacon");
+      } else {
+        // Fallback to regular POST
+        await axios.post(`http://localhost:8000/diagrams/${diagramId}/preview`, {
+          image_data: imageData
+        });
+        console.log("[Preview] Preview uploaded via axios");
+      }
+    } catch (error) {
+      console.error("[Preview] Error uploading preview:", error);
+      // Silent fail - don't block user navigation
+    }
+  };
+
+  // Track when component has rendered with content
+  useEffect(() => {
+    if ((entities.length > 0 || relationNodes.length > 0) && !hasRenderedRef.current) {
+      hasRenderedRef.current = true;
+    }
+  }, [entities, relationNodes]);
+
+  // Auto-save preview when diagram changes (with debounce)
+  useEffect(() => {
+    if (!hasRenderedRef.current) return;
+
+    // Set up a debounced auto-save
+    const timeoutId = setTimeout(() => {
+      console.log("[Preview] Diagram changed, auto-saving preview...");
+      uploadPreview();
+    }, 100); // Wait 0.1 seconds after last change
+
+    return () => clearTimeout(timeoutId);
+  }, [entities, relationNodes, attributes]); // Trigger when diagram content changes
+
+
+
+
   const handleConvertToERD = () => {
     if (isSplitMode) {
       setIsGeneratingERD(true);
-      axios.get("http://localhost:8000/convert/erd")
+      axios.get(`http://localhost:8000/convert/erd?diagram_id=${diagramId}`)
         .then(res => {
           setErdResult(res.data.text);
           setIsErdDirty(false);
@@ -126,7 +225,7 @@ export default function Canvas() {
       setConvertContent("Generating...");
       setShowConvertModal(true);
 
-      axios.get("http://localhost:8000/convert/erd")
+      axios.get(`http://localhost:8000/convert/erd?diagram_id=${diagramId}`)
         .then(res => {
           setConvertContent(res.data.text);
         })
@@ -139,7 +238,7 @@ export default function Canvas() {
 
   const handleResetERD = () => {
     if (window.confirm("האם אתה בטוח שברצונך למחוק את ההמרה?")) {
-      axios.post("http://localhost:8000/convert/reset-erd")
+      axios.post("http://localhost:8000/convert/reset-erd", { diagram_id: diagramId })
         .then(() => {
           setErdResult("");
           setIsErdDirty(true);
@@ -151,7 +250,7 @@ export default function Canvas() {
   const handleConvertToSQL = () => {
     if (isSplitMode) {
       setIsGeneratingSQL(true);
-      axios.get("http://localhost:8000/convert/sql")
+      axios.get(`http://localhost:8000/convert/sql?diagram_id=${diagramId}`)
         .then(res => {
           setSqlResult(res.data.text);
 
@@ -164,7 +263,7 @@ export default function Canvas() {
       setConvertContent("Generating...");
       setShowConvertModal(true);
 
-      axios.get("http://localhost:8000/convert/sql")
+      axios.get(`http://localhost:8000/convert/sql?diagram_id=${diagramId}`)
         .then(res => {
           setConvertContent(res.data.text);
           setIsSqlDirty(false);
@@ -196,6 +295,8 @@ export default function Canvas() {
     axios
       .put(`http://localhost:8000/entities/${entity.id}`, updatedEntity)
       .then(() => {
+        setIsErdDirty(true);
+        setIsSqlDirty(true);
         console.log("[Frontend] Entity updated successfully. New is_weak:", newIsWeak);
         // If becoming Weak -> Ask user: Create New or Select Existing?
         if (newIsWeak) {
@@ -227,11 +328,11 @@ export default function Canvas() {
 
     // Create Relation Node (Weak)
     const relData = {
-      name: name,
       x: entity.x + 150,
       y: entity.y,
       type: "relation",
-      is_weak: true
+      is_weak: true,
+      diagram_id: diagramId
     };
 
     axios.post("http://localhost:8000/relation-nodes", relData)
@@ -244,7 +345,8 @@ export default function Canvas() {
         const linkData = {
           relation_id: newRel.id,
           entity_id: entity.id,
-          link_type: "solid"
+          link_type: "solid",
+          diagram_id: diagramId
         };
 
         axios.post("http://localhost:8000/relation-links", linkData)
@@ -270,7 +372,8 @@ export default function Canvas() {
       const linkData = {
         relation_id: relationId,
         entity_id: entityId,
-        link_type: "solid"
+        link_type: "solid",
+        diagram_id: diagramId
       };
 
       axios.post("http://localhost:8000/relation-links", linkData)
@@ -312,22 +415,22 @@ export default function Canvas() {
 
   const fetchData = () => {
     axios
-      .get("http://localhost:8000/entities")
+      .get(`http://localhost:8000/entities?diagram_id=${diagramId}`)
       .then((res) => setEntities(res.data))
       .catch((err) => console.log(err));
 
     axios
-      .get("http://localhost:8000/attributes")
+      .get(`http://localhost:8000/attributes?diagram_id=${diagramId}`)
       .then((res) => setAttributes(res.data))
       .catch((err) => console.log(err));
 
     axios
-      .get("http://localhost:8000/relation-nodes")
+      .get(`http://localhost:8000/relation-nodes?diagram_id=${diagramId}`)
       .then((res) => setRelationNodes(res.data))
       .catch((err) => console.log(err));
 
     axios
-      .get("http://localhost:8000/relation-links")
+      .get(`http://localhost:8000/relation-links?diagram_id=${diagramId}`)
       .then((res) => {
         setRelationLinks(res.data);
         // Sync edge types
@@ -341,8 +444,9 @@ export default function Canvas() {
       .catch((err) => console.log(err));
 
     axios
-      .get("http://localhost:8000/diagram-metadata")
+      .get(`http://localhost:8000/diagram-metadata?diagram_id=${diagramId}`)
       .then((res) => {
+        setDiagramName(res.data.name || "New Diagram");
         setDescription(res.data.description);
 
         setErdResult(res.data.erd_result || "");
@@ -355,12 +459,21 @@ export default function Canvas() {
 
   const handleSaveDescription = (newDescription) => {
     axios
-      .put("http://localhost:8000/diagram-metadata", { description: newDescription })
+      .put("http://localhost:8000/diagram-metadata", { id: diagramId, name: diagramName, description: newDescription })
       .then((res) => {
         setDescription(res.data.description);
         setShowDescriptionModal(false);
       })
       .catch((err) => console.error("Error saving description:", err));
+  };
+
+  const handleSaveName = (newName) => {
+    axios
+      .put("http://localhost:8000/diagram-metadata", { id: diagramId, name: newName, description: description })
+      .then((res) => {
+        setDiagramName(res.data.name);
+      })
+      .catch((err) => console.error("Error saving name:", err));
   };
 
 
@@ -615,7 +728,7 @@ export default function Canvas() {
 
     if (type === "entity") {
       const name = generateUniqueName("Entity", entities);
-      const newEntity = { name, x, y };
+      const newEntity = { name, x, y, diagram_id: diagramId };
       axios
         .post("http://localhost:8000/entities", newEntity)
         .then((res) => {
@@ -626,7 +739,7 @@ export default function Canvas() {
         .catch((err) => console.log(err));
     } else if (type === "relation" || type === "inheritance") {
       const name = generateUniqueName(type === "inheritance" ? "Inheritance" : "Relation", relationNodes);
-      const newNode = { name, x, y, type: type === "inheritance" ? "inheritance" : "relation" };
+      const newNode = { name, x, y, type: type === "inheritance" ? "inheritance" : "relation", diagram_id: diagramId };
       axios
         .post("http://localhost:8000/relation-nodes", newNode)
         .then((res) => {
@@ -646,7 +759,7 @@ export default function Canvas() {
 
     if (type === "entity") {
       const name = generateUniqueName("Entity", entities);
-      const newEntity = { name, x, y };
+      const newEntity = { name, x, y, diagram_id: diagramId };
       axios.post("http://localhost:8000/entities", newEntity)
         .then(res => {
           setEntities(prev => [...prev, res.data]);
@@ -656,7 +769,7 @@ export default function Canvas() {
         .catch(console.error);
     } else if (type === "relation" || type === "inheritance") {
       const name = generateUniqueName(type === "inheritance" ? "Inheritance" : "Relation", relationNodes);
-      const newNode = { name, x, y, type: type === "inheritance" ? "inheritance" : "relation" };
+      const newNode = { name, x, y, type: type === "inheritance" ? "inheritance" : "relation", diagram_id: diagramId };
       axios.post("http://localhost:8000/relation-nodes", newNode)
         .then(res => {
           setRelationNodes(prev => [...prev, res.data]);
@@ -928,6 +1041,7 @@ export default function Canvas() {
       is_key: false,
       x: parent.x + 120,
       y: parent.y - 60,
+      diagram_id: diagramId
     };
 
     axios
@@ -935,6 +1049,7 @@ export default function Canvas() {
       .then((res) => {
         setAttributes((prev) => [...prev, res.data]);
         setIsErdDirty(true);
+        setIsSqlDirty(true);
         setContextMenu(null);
       })
       .catch((err) => console.log(err));
@@ -959,7 +1074,10 @@ export default function Canvas() {
       const entity = updatedEntities.find((e) => e.id === id);
       axios
         .put(`http://localhost:8000/entities/${id}`, entity)
-        .then(() => setIsErdDirty(true))
+        .then(() => {
+          setIsErdDirty(true);
+          setIsSqlDirty(true);
+        })
         .catch(console.error);
     } else if (type === "attribute") {
       // Check for duplicates within the same entity
@@ -979,7 +1097,10 @@ export default function Canvas() {
       const attr = updatedAttributes.find((a) => a.id === id);
       axios
         .put(`http://localhost:8000/attributes/${id}`, attr)
-        .then(() => setIsErdDirty(true))
+        .then(() => {
+          setIsErdDirty(true);
+          setIsSqlDirty(true);
+        })
         .catch(console.error);
     }
   };
@@ -1018,7 +1139,10 @@ export default function Canvas() {
 
     axios
       .put(`http://localhost:8000/relation-nodes/${id}`, node)
-      .then(() => setIsErdDirty(true))
+      .then(() => {
+        setIsErdDirty(true);
+        setIsSqlDirty(true);
+      })
       .catch(console.error);
   };
 
@@ -1037,7 +1161,10 @@ export default function Canvas() {
     );
     axios
       .put(`http://localhost:8000/attributes/${attr.id}`, updatedAttr)
-      .then(() => setIsErdDirty(true))
+      .then(() => {
+        setIsErdDirty(true);
+        setIsSqlDirty(true);
+      })
       .catch(console.error);
   };
 
@@ -1096,7 +1223,8 @@ export default function Canvas() {
       .post("http://localhost:8000/relation-links", {
         relation_id: activeRelationId,
         entity_id: entityId,
-        link_type: linkType
+        link_type: linkType,
+        diagram_id: diagramId
       })
       .then((res) => {
         setRelationLinks((prev) => [...prev, res.data]);
@@ -1109,6 +1237,7 @@ export default function Canvas() {
           }));
         }
         setIsErdDirty(true);
+        setIsSqlDirty(true);
         setActiveRelationId(null);
       })
       .catch((err) => console.log(err));
@@ -1120,9 +1249,9 @@ export default function Canvas() {
       return;
 
     Promise.all([
-      axios.delete("http://localhost:8000/entities"),
-      axios.delete("http://localhost:8000/relation-nodes"),
-      axios.delete("http://localhost:8000/relation-links"),
+      axios.delete(`http://localhost:8000/entities?diagram_id=${diagramId}`),
+      axios.delete(`http://localhost:8000/relation-nodes?diagram_id=${diagramId}`),
+      axios.delete(`http://localhost:8000/relation-links?diagram_id=${diagramId}`),
     ])
       .catch((err) => {
         console.log("Error while clearing on backend:", err);
@@ -1135,6 +1264,7 @@ export default function Canvas() {
         setActiveRelationId(null);
         setContextMenu(null);
         setIsErdDirty(true);
+        setIsSqlDirty(true);
       });
   };
 
@@ -1642,6 +1772,7 @@ export default function Canvas() {
 
         {/* Canvas Area */}
         <div
+          ref={canvasAreaRef}
           className="canvas-container"
           onDrop={handleDrop}
           onDragOver={handleDragOver}
@@ -1996,6 +2127,8 @@ export default function Canvas() {
         {isSplitMode && (
           <div style={{ width: "25%", height: "100%" }}>
             <Sidebar
+              diagramName={diagramName}
+              onSaveName={handleSaveName}
               description={description}
               onSaveDescription={handleSaveDescription}
               onConvertERD={handleConvertToERD}
@@ -2136,6 +2269,7 @@ export default function Canvas() {
               .then(() => {
                 setRelationLinks(prev => prev.map(l => l.id === existingLinkId ? updatedLink : l));
                 setIsErdDirty(true);
+                setIsSqlDirty(true);
               })
               .catch(err => console.error("Error updating existing link role:", err));
           }
@@ -2145,12 +2279,14 @@ export default function Canvas() {
             relation_id: relationId,
             entity_id: entityId,
             link_type: "solid",
-            role_name: role2
+            role_name: role2,
+            diagram_id: diagramId
           })
             .then((res) => {
               setRelationLinks((prev) => [...prev, res.data]);
               setEdgeTypes(prev => ({ ...prev, [res.data.id]: 'line' }));
               setIsErdDirty(true);
+              setIsSqlDirty(true);
             })
             .catch((err) => console.log(err));
 

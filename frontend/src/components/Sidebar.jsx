@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from "react";
 
 export default function Sidebar({
+    diagramName,
+    onSaveName, // New prop
     description,
     onSaveDescription,
     onConvertERD,
@@ -13,46 +15,102 @@ export default function Sidebar({
     isGeneratingSQL,
     isSqlDirty
 }) {
+    // Description State
     const [localDescription, setLocalDescription] = useState(description || "");
-    const [isDirty, setIsDirty] = useState(false);
+    const [isDescriptionDirty, setIsDescriptionDirty] = useState(false);
+
+    // Name State
+    const [localName, setLocalName] = useState(diagramName || "New Diagram");
+    const [isEditingName, setIsEditingName] = useState(false);
 
     useEffect(() => {
         setLocalDescription(description || "");
-        setIsDirty(false);
+        setIsDescriptionDirty(false);
     }, [description]);
 
-    const handleChange = (e) => {
+    useEffect(() => {
+        setLocalName(diagramName || "New Diagram");
+    }, [diagramName]);
+
+    const handleDescriptionChange = (e) => {
         setLocalDescription(e.target.value);
-        setIsDirty(e.target.value !== (description || ""));
+        setIsDescriptionDirty(e.target.value !== (description || ""));
     };
 
-    const handleSave = () => {
+    const handleSaveDescriptionAction = () => {
         onSaveDescription(localDescription);
-        // isDirty will be reset when prop updates
     };
 
-    const handleDiscard = () => {
+    const handleDiscardDescription = () => {
         setLocalDescription(description || "");
-        setIsDirty(false);
+        setIsDescriptionDirty(false);
+    };
+
+    const handleSaveNameAction = () => {
+        if (localName.trim() && localName !== diagramName) {
+            onSaveName(localName);
+        }
+        setIsEditingName(false);
     };
 
     return (
         <div style={styles.container}>
+            {/* Diagram Name Header */}
+            <div style={{ marginBottom: "20px", borderBottom: "1px solid #eee", paddingBottom: "10px" }}>
+                {!isEditingName ? (
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                        <h2 style={{ margin: "0", fontSize: "24px", color: "#333" }}>
+                            {diagramName || "Diagram"}
+                        </h2>
+                        <button
+                            onClick={() => setIsEditingName(true)}
+                            style={{
+                                background: "none",
+                                border: "none",
+                                cursor: "pointer",
+                                fontSize: "14px",
+                                color: "#007bff",
+                                textDecoration: "underline"
+                            }}
+                        >
+                            Edit Name
+                        </button>
+                    </div>
+                ) : (
+                    <div style={{ display: "flex", gap: "10px", alignItems: "center" }}>
+                        <input
+                            type="text"
+                            value={localName}
+                            onChange={(e) => setLocalName(e.target.value)}
+                            style={{
+                                flex: 1,
+                                padding: "5px",
+                                fontSize: "18px",
+                                border: "1px solid #ccc",
+                                borderRadius: "4px"
+                            }}
+                        />
+                        <button onClick={handleSaveNameAction} style={styles.saveButton}>Save</button>
+                        <button onClick={() => { setIsEditingName(false); setLocalName(diagramName); }} style={styles.discardButton}>Cancel</button>
+                    </div>
+                )}
+            </div>
+
             {/* Top Section: Description */}
             <div style={styles.section}>
                 <h3 style={styles.header}>תיאור הדיאגרמה</h3>
                 <textarea
                     value={localDescription}
-                    onChange={handleChange}
+                    onChange={handleDescriptionChange}
                     style={styles.descriptionTextarea}
                     placeholder="הכנס תיאור לדיאגרמה..."
                 />
-                {isDirty && (
+                {isDescriptionDirty && (
                     <div style={{ display: "flex", gap: "10px", marginTop: "5px" }}>
-                        <button onClick={handleSave} style={styles.saveButton}>
+                        <button onClick={handleSaveDescriptionAction} style={styles.saveButton}>
                             שמור
                         </button>
-                        <button onClick={handleDiscard} style={styles.discardButton}>
+                        <button onClick={handleDiscardDescription} style={styles.discardButton}>
                             בטל שינויים
                         </button>
                     </div>

@@ -1,8 +1,10 @@
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from supabase import create_client, Client
 import os
+import base64
 import logic # Import our new logic module
 import sql_converter # Import new SQL converter
 from dotenv import load_dotenv
@@ -24,6 +26,12 @@ supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 app = FastAPI()
 
 # ====================
+# Create previews directory if it doesn't exist
+# ====================
+PREVIEWS_DIR = os.path.join(os.path.dirname(__file__), "previews")
+os.makedirs(PREVIEWS_DIR, exist_ok=True)
+
+# ====================
 # CORS - לאפשר חיבור מה-frontend
 # ====================
 app.add_middleware(
@@ -35,6 +43,11 @@ app.add_middleware(
 )
 
 # ====================
+# Static Files - Serve preview images
+# ====================
+app.mount("/api/previews", StaticFiles(directory=PREVIEWS_DIR), name="previews")
+
+# ====================
 # מודלים (Pydantic)
 # ====================
 class Entity(BaseModel):
@@ -43,6 +56,7 @@ class Entity(BaseModel):
     is_weak: bool = False
     x: float
     y: float
+    diagram_id: str | None = None
 
 
 class Attribute(BaseModel):
@@ -53,6 +67,7 @@ class Attribute(BaseModel):
     origin_entity_id: str | None = None  # Track inheritance source
     x: float
     y: float
+    diagram_id: str | None = None
 
 
 class Relation(BaseModel):
@@ -71,6 +86,7 @@ class Relation(BaseModel):
     connected_entities_count: int = 0
     migrated_attributes: List[List[Dict[str, Any]]] = [] # List of Lists (Configurations)
     connected_entity_ids: List[str] = [] # List of connected entity IDs
+    diagram_id: str | None = None
 
 
 class RelationLink(BaseModel):
@@ -82,10 +98,12 @@ class RelationLink(BaseModel):
     entity_id: str
     link_type: str = "solid"  # 'solid', 'dashed', 'triangle', 'circle'
     role_name: str | None = None
+    diagram_id: str | None = None
 
 
 class DiagramMetadata(BaseModel):
     id: str | None = None
+    name: str = "New Diagram"
     description: str = ""
     erd_result: str = ""
     sql_result: str = ""
@@ -96,22 +114,28 @@ class DiagramMetadata(BaseModel):
 # ====================
 # Helper: Mark Diagram as Dirty
 # ====================
-def mark_diagram_dirty():
+def mark_diagram_dirty(diagram_id: str | None = None):
     """
     Marks the diagram as dirty (structure changed), invalidating the cached ERD result.
+    If diagram_id is None, it attempts to find one (legacy), but ideally it should be provided.
     """
-    print("--- [LOG] Marking diagram as dirty ---")
+    print(f"--- [LOG] Marking diagram {diagram_id} as dirty ---")
     try:
-        # Fetch ID first
-        res = supabase.table("diagram_metadata").select("id").limit(1).execute()
-        if res.data:
-            row_id = res.data[0]["id"]
-        if res.data:
-            row_id = res.data[0]["id"]
+        if not diagram_id:
+             # Fallback: update all or just log error?
+             # For safety during migration, we might want to fetch default.
+             # But let's assume valid ID is passed.
+             # If None, we might hit the code path that scans all. 
+             # Let's start with a fetch fallback to be safe for old calls.
+             res = supabase.table("diagram_metadata").select("id").limit(1).execute()
+             if res.data:
+                diagram_id = res.data[0]["id"]
+        
+        if diagram_id:
             supabase.table("diagram_metadata").update({
                 "is_erd_dirty": True,
                 "is_sql_dirty": True
-            }).eq("id", row_id).execute()
+            }).eq("id", diagram_id).execute()
     except Exception as e:
         print(f"--- [LOG] Error marking diagram dirty: {e} ---")
 
@@ -625,10 +649,99 @@ def update_connected_relations_for_entity(entity_id: str):
 # ====================
 # נתיבים - Entities
 # ====================
-@app.get("/entities")
-def get_entities():
-    response = supabase.table("entities").select("*").execute()
+class DiagramCreate(BaseModel):
+    description: str = "New Diagram"
+    name: str = "New Diagram"  # New field
+
+@app.get("/diagrams")
+def get_diagrams():
+    response = supabase.table("diagram_metadata").select("*").order("updated_at", desc=True).execute()
     return response.data
+
+
+class PreviewUpload(BaseModel):
+    image_data: str  # base64 encoded PNG
+
+
+@app.post("/diagrams/{diagram_id}/preview")
+def upload_preview(diagram_id: str, preview: PreviewUpload):
+    """
+    Receives a base64-encoded PNG image and saves it as a preview thumbnail.
+    Updates the diagram_metadata table with the filename.
+    """
+    try:
+        # Remove data URL prefix if present (e.g., "data:image/png;base64,")
+        image_data = preview.image_data
+        if ";base64," in image_data:
+            image_data = image_data.split(";base64,")[1]
+        
+        # Decode base64 to bytes
+        image_bytes = base64.b64decode(image_data)
+        
+        # Save to file
+        filename = f"{diagram_id}.png"
+        filepath = os.path.join(PREVIEWS_DIR, filename)
+        
+        with open(filepath, "wb") as f:
+            f.write(image_bytes)
+        
+        # Update database
+        supabase.table("diagram_metadata").update({
+            "preview_image": filename
+        }).eq("id", diagram_id).execute()
+        
+        return {"success": True, "filename": filename}
+        
+    except Exception as e:
+        print(f"--- [LOG] Error uploading preview for {diagram_id}: {e} ---")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/diagrams")
+def create_diagram(diagram: DiagramCreate):
+    response = supabase.table("diagram_metadata").insert({
+        "name": diagram.name,
+        "description": diagram.description,
+        "is_erd_dirty": True,
+        "is_sql_dirty": True
+    }).execute()
+    if not response.data:
+        raise HTTPException(status_code=500, detail="Failed to create diagram")
+    return response.data[0]
+
+@app.get("/entities")
+def get_entities(diagram_id: str):
+    response = supabase.table("entities").select("*").eq("diagram_id", diagram_id).execute()
+    return response.data
+
+
+@app.delete("/diagrams/{diagram_id}")
+def delete_diagram(diagram_id: str):
+    # 1. Delete all contents (Entities, Attributes, Relations, Links)
+    # Reusing the logic from delete_all_entities but calling explicitly
+    print(f"--- [LOG] Deleting Diagram {diagram_id} ---")
+    try:
+        supabase.table("entities").delete().eq("diagram_id", diagram_id).neq("id", "00000000-0000-0000-0000-000000000000").execute()
+        supabase.table("attributes").delete().eq("diagram_id", diagram_id).neq("id", "00000000-0000-0000-0000-000000000000").execute()
+        supabase.table("relation_links").delete().eq("diagram_id", diagram_id).neq("id", "00000000-0000-0000-0000-000000000000").execute()
+        supabase.table("relations").delete().eq("diagram_id", diagram_id).neq("id", "00000000-0000-0000-0000-000000000000").execute()
+    except Exception as e:
+        print(f"--- [LOG] Error cleaning up diagram contents: {e} ---")
+
+    # 2. Delete Preview Image File
+    try:
+        preview_path = os.path.join(PREVIEWS_DIR, f"{diagram_id}.png")
+        if os.path.exists(preview_path):
+            os.remove(preview_path)
+            print(f"--- [LOG] Deleted preview image for {diagram_id} ---")
+    except Exception as e:
+        print(f"--- [LOG] Error deleting preview image: {e} ---")
+
+    # 3. Delete Metadata
+    try:
+        response = supabase.table("diagram_metadata").delete().eq("id", diagram_id).execute()
+        return {"message": "Diagram deleted successfully"}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 @app.post("/entities")
@@ -639,13 +752,14 @@ def create_entity(entity: Entity):
             "name": entity.name,
             "is_weak": entity.is_weak,
             "x": entity.x,
-            "y": entity.y
+            "y": entity.y,
+            "diagram_id": entity.diagram_id
         }).execute()
         if not response.data:
             raise HTTPException(status_code=500, detail="Failed to insert entity")
         
         # New entity has no attributes, so no inheritance sync needed yet.
-        mark_diagram_dirty()
+        mark_diagram_dirty(entity.diagram_id)
         return response.data[0]
     except Exception as e:
         print(f"--- [LOG] CRITICAL ERROR in create_entity: {e} ---")
@@ -679,7 +793,7 @@ def update_entity(entity_id: str, entity: Entity):
 
         if curr_name != new_name or curr_weak != new_weak:
             print(f"--- [LOG] Logical change for Entity {entity_id}: Name '{curr_name}'->'{new_name}', Weak {curr_weak}->{new_weak} ---")
-            mark_diagram_dirty()
+            mark_diagram_dirty(entity.diagram_id)
         else:
             # Logical fields are the same. Check if visual fields changed (just for logging)
             curr_x = current_data.get("x")
@@ -697,36 +811,39 @@ def update_entity(entity_id: str, entity: Entity):
 
 
 @app.delete("/entities")
-def delete_all_entities():
-    print("--- [LOG] Deleting ALL entities, attributes and relations ---")
+def delete_all_entities(diagram_id: str):
+    print(f"--- [LOG] Deleting ALL entities, attributes and relations for diagram {diagram_id} ---")
     try:
-        supabase.table("entities").delete().neq("id", "00000000-0000-0000-0000-000000000000").execute()
+        supabase.table("entities").delete().eq("diagram_id", diagram_id).neq("id", "00000000-0000-0000-0000-000000000000").execute()
     except Exception: pass
     try:
-        supabase.table("attributes").delete().neq("id", "00000000-0000-0000-0000-000000000000").execute()
+        supabase.table("attributes").delete().eq("diagram_id", diagram_id).neq("id", "00000000-0000-0000-0000-000000000000").execute()
     except Exception: pass
     try:
-        supabase.table("relation_links").delete().neq("id", "00000000-0000-0000-0000-000000000000").execute()
+        supabase.table("relation_links").delete().eq("diagram_id", diagram_id).neq("id", "00000000-0000-0000-0000-000000000000").execute()
     except Exception: pass
     try:
-        supabase.table("relations").delete().neq("id", "00000000-0000-0000-0000-000000000000").execute()
+        supabase.table("relations").delete().eq("diagram_id", diagram_id).neq("id", "00000000-0000-0000-0000-000000000000").execute()
     except Exception: pass
     
-    # Cleanup old tables if they exist
-    try:
-        supabase.table("relation_nodes").delete().neq("id", "00000000-0000-0000-0000-000000000000").execute()
-    except Exception: pass
+    # Cleanup old tables if they exist (legacy, maybe skip for diagram specific? or assume they don't have diagram_id)
+    # If they don't have diagram_id, they are global or default. 
+    # Let's skip cleaning default table/legacy table here to avoid error or wiping unintentional data.
+    # OR we assume relation_nodes acts as relations legacy.
+    # try:
+    #     supabase.table("relation_nodes").delete().neq("id", "00000000-0000-0000-0000-000000000000").execute()
+    # except Exception: pass
 
-    mark_diagram_dirty()
-    return {"message": "Deleted all data."}
+    mark_diagram_dirty(diagram_id)
+    return {"message": "Deleted all data for diagram."}
 
 
 # ====================
 # Attributes
 # ====================
 @app.get("/attributes")
-def get_attributes():
-    response = supabase.table("attributes").select("*").execute()
+def get_attributes(diagram_id: str):
+    response = supabase.table("attributes").select("*").eq("diagram_id", diagram_id).execute()
     return response.data
 
 
@@ -738,7 +855,10 @@ def create_attribute(attribute: Attribute):
         "is_key": attribute.is_key,
         "x": attribute.x,
         "y": attribute.y,
-        "origin_entity_id": attribute.origin_entity_id
+        "x": attribute.x,
+        "y": attribute.y,
+        "origin_entity_id": attribute.origin_entity_id,
+        "diagram_id": attribute.diagram_id
     }).execute()
     if not response.data:
         raise HTTPException(status_code=500, detail="Failed to insert attribute")
@@ -757,7 +877,7 @@ def create_attribute(attribute: Attribute):
             if l.get("link_type") == "dashed":
                 sync_inheritance(l["relation_id"])
     
-    mark_diagram_dirty()
+    mark_diagram_dirty(attribute.diagram_id)
     return created_attr
 
 
@@ -793,7 +913,7 @@ def update_attribute(attribute_id: str, attribute: Attribute):
             curr_key != new_key or 
             curr_origin != new_origin):
             print(f"--- [LOG] Logical change for Attribute {attribute_id} ---")
-            mark_diagram_dirty()
+            mark_diagram_dirty(attribute.diagram_id)
         else:
             curr_x = current_data.get("x")
             curr_y = current_data.get("y")
@@ -832,8 +952,8 @@ def delete_attribute(attribute_id: str):
 # Note: Frontend might still be calling /relation-nodes. We can keep the endpoint name 
 # but interact with 'relation' table.
 @app.get("/relation-nodes")
-def get_relations():
-    response = supabase.table("relations").select("*").execute()
+def get_relations(diagram_id: str):
+    response = supabase.table("relations").select("*").eq("diagram_id", diagram_id).execute()
     return response.data
 
 
@@ -849,13 +969,14 @@ def create_relation(node: Relation):
             "is_weak": node.is_weak,
             "connected_entities_count": 0,
             "migrated_attributes": [],
-            "connected_entity_ids": []
+            "connected_entity_ids": [],
+            "diagram_id": node.diagram_id
         }).execute()
         
         if not response.data:
             raise HTTPException(status_code=500, detail="Failed to insert relation")
         
-        mark_diagram_dirty()
+        mark_diagram_dirty(node.diagram_id)
         return response.data[0]
     except Exception as e:
         print(f"--- [LOG] CRITICAL ERROR in create_relation: {e} ---")
@@ -894,7 +1015,7 @@ def update_relation(relation_id: str, node: Relation):
             curr_type != new_type or 
             curr_weak != new_weak):
             print(f"--- [LOG] Logical change for Relation {relation_id} ---")
-            mark_diagram_dirty()
+            mark_diagram_dirty(node.diagram_id)
         else:
             curr_x = current_data.get("x")
             curr_y = current_data.get("y")
@@ -910,9 +1031,9 @@ def update_relation(relation_id: str, node: Relation):
 
 
 @app.delete("/relation-nodes")
-def delete_all_relations_endpoint():
-    supabase.table("relations").delete().neq("id", "00000000-0000-0000-0000-000000000000").execute()
-    mark_diagram_dirty()
+def delete_all_relations_endpoint(diagram_id: str):
+    supabase.table("relations").delete().eq("diagram_id", diagram_id).neq("id", "00000000-0000-0000-0000-000000000000").execute()
+    mark_diagram_dirty(diagram_id)
     return {"message": "Deleted all relations."}
 
 
@@ -920,42 +1041,62 @@ def delete_all_relations_endpoint():
 # נתיבים - Relation Links
 # ====================
 @app.get("/relation-links")
-def get_relation_links():
-    response = supabase.table("relation_links").select("*").execute()
+def get_relation_links(diagram_id: str):
+    response = supabase.table("relation_links").select("*").eq("diagram_id", diagram_id).execute()
     return response.data
+
+
+@app.delete("/relation-links")
+def delete_all_relation_links(diagram_id: str):
+    supabase.table("relation_links").delete().eq("diagram_id", diagram_id).neq("id", "00000000-0000-0000-0000-000000000000").execute()
+    mark_diagram_dirty(diagram_id)
+    return {"message": "Deleted all relation links."}
 
 
 # ====================
 # Diagram Metadata
 # ====================
 @app.get("/diagram-metadata")
-def get_diagram_metadata():
-    # We assume one diagram for now, so we fetch the first row
-    response = supabase.table("diagram_metadata").select("*").limit(1).execute()
+def get_diagram_metadata(diagram_id: str):
+    # Fetch specific diagram
+    response = supabase.table("diagram_metadata").select("*").eq("id", diagram_id).limit(1).execute()
     if response.data:
         return response.data[0]
     # If no metadata exists, return default
     return {"id": None, "description": ""}
 
 
+
+
 @app.put("/diagram-metadata")
 def update_diagram_metadata(metadata: DiagramMetadata):
-    # Check if a row exists
-    res = supabase.table("diagram_metadata").select("*").limit(1).execute()
-    
-    if res.data:
-        # Update existing
+    print(f"--- [LOG] Updating Metadata for {metadata.id} ---")
+    if metadata.id:
+        # Check current state
+        res = supabase.table("diagram_metadata").select("*").eq("id", metadata.id).limit(1).execute()
+        if res.data:
+             response = supabase.table("diagram_metadata").update({
+                "name": metadata.name,
+                "description": metadata.description
+             }).eq("id", metadata.id).execute()
+             return response.data[0]
+        
+        # Fallback to old behavior if no ID
         row_id = res.data[0]["id"]
         response = supabase.table("diagram_metadata").update({
+            "name": metadata.name,
             "description": metadata.description
         }).eq("id", row_id).execute()
         return response.data[0]
     else:
         # Create new
         response = supabase.table("diagram_metadata").insert({
+            "name": metadata.name,
             "description": metadata.description
         }).execute()
         return response.data[0]
+        
+
 
 
 @app.post("/relation-links")
@@ -965,7 +1106,8 @@ def create_relation_link(link: RelationLink):
         "relation_id": link.relation_id,
         "entity_id": link.entity_id,
         "link_type": link.link_type,
-        "role_name": link.role_name
+        "role_name": link.role_name,
+        "diagram_id": link.diagram_id
     }).execute()
     if not response.data:
         raise HTTPException(status_code=500, detail="Failed to insert relation link")
@@ -979,7 +1121,7 @@ def create_relation_link(link: RelationLink):
     except Exception as e:
         print(f"--- [LOG] Error updating relation metadata: {e} ---")
 
-    mark_diagram_dirty()
+    mark_diagram_dirty(link.diagram_id)
     return created_link
 
 
@@ -1036,13 +1178,12 @@ def delete_all_relation_links():
     return {"message": "Deleted all relation links."}
 
 @app.get("/convert/erd")
-def convert_to_erd():
+def convert_to_erd(diagram_id: str):
     # 1. Check if dirty
     try:
-
-        res = supabase.table("diagram_metadata").select("id, erd_result, is_erd_dirty").limit(1).execute()
+        res = supabase.table("diagram_metadata").select("id, erd_result, is_erd_dirty").eq("id", diagram_id).single().execute()
         if res.data:
-            metadata = res.data[0]
+            metadata = res.data
             if not metadata.get("is_erd_dirty") and metadata.get("erd_result"):
                 print("--- [LOG] Returning cached ERD result ---")
                 return {"text": metadata["erd_result"]}
@@ -1051,26 +1192,16 @@ def convert_to_erd():
 
     # 2. Calculate new result
     print("--- [LOG] Calculating new ERD result... ---")
-    text = logic.generate_erd_description()
+    text = logic.generate_erd_description(diagram_id)
     print(f"--- [DEBUG] Generated ERD Text: {text} ---")
     
     # 3. Save to DB and clear dirty flag
     try:
-        # Fetch ID first (if we didn't get it above or to be safe)
-        res = supabase.table("diagram_metadata").select("id").limit(1).execute()
-        if res.data:
-            row_id = res.data[0]["id"]
-            response = supabase.table("diagram_metadata").update({
-                "erd_result": text,
-                "is_erd_dirty": False
-            }).eq("id", row_id).execute()
-            print(f"--- [DEBUG] Update Response: {response.data} ---")
-        else:
-            # Insert if not exists
-            supabase.table("diagram_metadata").insert({
-                "erd_result": text,
-                "is_erd_dirty": False
-            }).execute()
+        response = supabase.table("diagram_metadata").update({
+            "erd_result": text,
+            "is_erd_dirty": False
+        }).eq("id", diagram_id).execute()
+        print(f"--- [DEBUG] Update Response: {response.data} ---")
     except Exception as e:
         print(f"--- [LOG] Error saving ERD result: {e} ---")
 
@@ -1078,53 +1209,46 @@ def convert_to_erd():
 
 
 @app.post("/convert/reset-erd")
-def reset_erd_conversion():
+def reset_erd_conversion(payload: dict):
     """
     Clears the saved ERD result.
+    Expects payload: {"diagram_id": "..."}
     """
+    diagram_id = payload.get("diagram_id")
+    if not diagram_id:
+        raise HTTPException(status_code=400, detail="Missing diagram_id")
+
     try:
-        res = supabase.table("diagram_metadata").select("id").limit(1).execute()
-        if res.data:
-            row_id = res.data[0]["id"]
-            supabase.table("diagram_metadata").update({
-                "erd_result": "",
-                "is_erd_dirty": True 
-            }).eq("id", row_id).execute()
+        supabase.table("diagram_metadata").update({
+            "erd_result": "",
+            "is_erd_dirty": True 
+        }).eq("id", diagram_id).execute()
         return {"message": "ERD result cleared"}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
 
 @app.get("/convert/sql")
-def convert_to_sql():
+def convert_to_sql(diagram_id: str):
     # 1. Check if dirty
     try:
-        res = supabase.table("diagram_metadata").select("id, sql_result, is_sql_dirty").limit(1).execute()
+        res = supabase.table("diagram_metadata").select("id, sql_result, is_sql_dirty").eq("id", diagram_id).single().execute()
         if res.data:
-            metadata = res.data[0]
+            metadata = res.data
             if not metadata.get("is_sql_dirty") and metadata.get("sql_result"):
                 print("--- [LOG] Returning cached SQL result ---")
                 return {"text": metadata["sql_result"]}
     except Exception as e:
         print(f"--- [LOG] Error checking SQL cache: {e} ---")
 
-    text = sql_converter.generate_sql_ddl()
+    text = sql_converter.generate_sql_ddl(diagram_id)
     
     # Update is_sql_dirty flag to False and save result
     try:
-        res = supabase.table("diagram_metadata").select("id").limit(1).execute()
-        if res.data:
-            row_id = res.data[0]["id"]
-            supabase.table("diagram_metadata").update({
-                "sql_result": text,
-                "is_sql_dirty": False
-            }).eq("id", row_id).execute()
-        else:
-             # Insert if not exists
-            supabase.table("diagram_metadata").insert({
-                "sql_result": text,
-                "is_sql_dirty": False
-            }).execute()
+        supabase.table("diagram_metadata").update({
+            "sql_result": text,
+            "is_sql_dirty": False
+        }).eq("id", diagram_id).execute()
     except Exception as e:
         print(f"--- [LOG] Error updating dirty flag for SQL: {e} ---")
 

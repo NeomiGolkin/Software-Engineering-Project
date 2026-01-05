@@ -25,7 +25,7 @@ def get_supabase_client():
     supabase = create_client(url, key)
     return supabase
 
-def generate_erd_description():
+def generate_erd_description(diagram_id: str):
     """
     Implementation: List Entity Names with Attributes: ENTITY(_key_, attr1, attr2)
     """
@@ -33,11 +33,11 @@ def generate_erd_description():
         client = get_supabase_client()
         
         # 1. Fetch Entities
-        entities_res = client.table("entities").select("*").execute()
+        entities_res = client.table("entities").select("*").eq("diagram_id", diagram_id).execute()
         entities = entities_res.data or []
         
         # 2. Fetch Attributes
-        attrs_res = client.table("attributes").select("*").execute()
+        attrs_res = client.table("attributes").select("*").eq("diagram_id", diagram_id).execute()
         attributes = attrs_res.data or []
         
         # 3. Group Attributes by Entity ID
@@ -61,9 +61,9 @@ def generate_erd_description():
 
         # 4. Process Special Attributes (Migrated / Identifiers)
         # Fetch necessary tables
-        special_res = client.table("special_attributes").select("*").execute()
-        relation_links_res = client.table("relation_links").select("*").execute()
-        relations_res = client.table("relations").select("*").execute()
+        special_res = client.table("special_attributes").select("*").eq("diagram_id", diagram_id).execute()
+        relation_links_res = client.table("relation_links").select("*").eq("diagram_id", diagram_id).execute()
+        relations_res = client.table("relations").select("*").eq("diagram_id", diagram_id).execute()
         
         special_attrs = special_res.data or []
         links = {l["id"]: l for l in (relation_links_res.data or [])}
@@ -167,13 +167,13 @@ def generate_erd_description():
         print(f"Error in generate_erd_description: {e}") # Log to backend terminal
         return f"System Error: {str(e)}"
 
-def generate_sql_ddl():
+def generate_sql_ddl(diagram_id: str):
     """
     Basic Implementation: 'CREATE TABLE' for each Entity Name.
     """
     try:
         client = get_supabase_client()
-        response = client.table("entities").select("*").execute()
+        response = client.table("entities").select("*").eq("diagram_id", diagram_id).execute()
         entities = response.data or []
         
         output = "-- SQL DDL --\n\n"
