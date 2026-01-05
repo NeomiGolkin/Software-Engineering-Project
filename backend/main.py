@@ -109,6 +109,10 @@ class DiagramMetadata(BaseModel):
     sql_result: str = ""
     is_erd_dirty: bool = True
     is_sql_dirty: bool = True
+    # New field for preview image
+    preview_image: str | None = None
+    # New validation field
+    is_valid: bool = False
 
 
 # ====================
@@ -1077,7 +1081,8 @@ def update_diagram_metadata(metadata: DiagramMetadata):
         if res.data:
              response = supabase.table("diagram_metadata").update({
                 "name": metadata.name,
-                "description": metadata.description
+                "description": metadata.description,
+                "is_valid": metadata.is_valid
              }).eq("id", metadata.id).execute()
              return response.data[0]
         
@@ -1224,6 +1229,26 @@ def reset_erd_conversion(payload: dict):
             "is_erd_dirty": True 
         }).eq("id", diagram_id).execute()
         return {"message": "ERD result cleared"}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/convert/reset-sql")
+def reset_sql_conversion(payload: dict):
+    """
+    Clears the saved SQL result.
+    Expects payload: {"diagram_id": "..."}
+    """
+    diagram_id = payload.get("diagram_id")
+    if not diagram_id:
+        raise HTTPException(status_code=400, detail="Missing diagram_id")
+
+    try:
+        supabase.table("diagram_metadata").update({
+            "sql_result": "",
+            "is_sql_dirty": True 
+        }).eq("id", diagram_id).execute()
+        return {"message": "SQL result cleared"}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 

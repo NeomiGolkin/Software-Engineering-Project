@@ -211,6 +211,32 @@ export default function Canvas() {
 
 
   const handleConvertToERD = () => {
+    // 1. Validation Logic
+    const { errors, warnings } = getValidationResult();
+
+    // 2. Sync Validity to Backend
+    const isValid = errors.length === 0;
+    updateBackendValidity(isValid);
+
+    // A. Blocking Errors
+    if (errors.length > 0) {
+      setValidationErrors(errors);
+      setValidationWarnings(warnings); // Show warnings too if any
+      setShowValidationModal(true);
+      // Optional: alert("Cannot convert to ERD due to validation errors. Please fix them first.");
+      return;
+    }
+
+    // B. Warnings Check
+    if (warnings.length > 0) {
+      const warningMsg = warnings.join("\n");
+      const confirmed = window.confirm(
+        `Validation Warnings Found:\n\n${warningMsg}\n\nDo you want to proceed with conversion anyway?`
+      );
+      if (!confirmed) return;
+    }
+
+    // 3. Proceed with Conversion
     if (isSplitMode) {
       setIsGeneratingERD(true);
       axios.get(`http://localhost:8000/convert/erd?diagram_id=${diagramId}`)
@@ -247,7 +273,43 @@ export default function Canvas() {
     }
   };
 
+  const handleResetSQL = () => {
+    if (window.confirm("האם אתה בטוח שברצונך למחוק את ההמרה?")) {
+      axios.post("http://localhost:8000/convert/reset-sql", { diagram_id: diagramId })
+        .then(() => {
+          setSqlResult("");
+          setIsSqlDirty(true);
+        })
+        .catch(err => console.error("Error resetting SQL:", err));
+    }
+  };
+
   const handleConvertToSQL = () => {
+    // 1. Validation Logic
+    const { errors, warnings } = getValidationResult();
+
+    // 2. Sync Validity to Backend
+    const isValid = errors.length === 0;
+    updateBackendValidity(isValid);
+
+    // A. Blocking Errors
+    if (errors.length > 0) {
+      setValidationErrors(errors);
+      setValidationWarnings(warnings);
+      setShowValidationModal(true);
+      return;
+    }
+
+    // B. Warnings Check
+    if (warnings.length > 0) {
+      const warningMsg = warnings.join("\n");
+      const confirmed = window.confirm(
+        `Validation Warnings Found:\n\n${warningMsg}\n\nDo you want to proceed with conversion anyway?`
+      );
+      if (!confirmed) return;
+    }
+
+    // 3. Proceed with Conversion
     if (isSplitMode) {
       setIsGeneratingSQL(true);
       axios.get(`http://localhost:8000/convert/sql?diagram_id=${diagramId}`)
@@ -478,8 +540,21 @@ export default function Canvas() {
 
 
 
-  // ===== Validation Logic =====
-  const validateDiagram = () => {
+
+  // ===== Validation Helper to Sync with Backend =====
+  const updateBackendValidity = (isValid) => {
+    axios.put("http://localhost:8000/diagram-metadata", {
+      id: diagramId,
+      name: diagramName,
+      description: description,
+      is_valid: isValid
+    }).then(() => {
+      console.log("Validation status updated:", isValid);
+    }).catch(err => console.error("Error updating validation status:", err));
+  };
+
+  // ===== Validation Logic Helper =====
+  const getValidationResult = () => {
     const errors = [];
     const warnings = [];
 
@@ -502,7 +577,15 @@ export default function Canvas() {
       // Floating Check
       const connectedLinks = relationLinks.filter(l => l.entity_id === entity.id);
       if (connectedLinks.length === 0) {
-        errors.push(`שגיאה: הישות '${entity.name}' אינה מחוברת לשום קשר.`);
+        // Check if entity has a key
+        const pkCheckAttributes = attributes.filter(a => a.entity_id === entity.id);
+        const hasKey = pkCheckAttributes.some(a => a.is_key);
+
+        if (hasKey) {
+          warnings.push(`אזהרה: הישות '${entity.name}' מכילה מפתח אך אינה מחוברת לשום קשר.`);
+        } else {
+          errors.push(`שגיאה: הישות '${entity.name}' אינה מחוברת לשום קשר.`);
+        }
       }
 
       // Entity PK Check (Strong or Weak)
@@ -565,8 +648,6 @@ export default function Canvas() {
 
       // Degree Check
       if (links.length < 2) {
-        // Check for recursive (same entity connected twice) - handled by links count being >= 2 even if same entity id?
-        // Yes, if we have 2 links to same entity, length is 2.
         errors.push(`שגיאה: הקשר '${relation.name}' מחובר לפחות מ-2 ישויות.`);
       }
 
@@ -583,6 +664,9 @@ export default function Canvas() {
         // Must have at least one Circle Arrow (Identifying Relationship)
         const hasCircle = links.some(l => l.link_type === 'circle');
         if (!hasCircle) {
+          // Note: The circle is visually on the side of the strong entity, but effectively it comes OUT of the weak relation?
+          // Actually the line type "circle" is stored on the link.
+          // Requirement is valid.
           errors.push(`שגיאה: מהקשר החלש '${relation.name}' חייב לצאת לפחות חץ עגול אחד (Identifying Relationship).`);
         }
       }
@@ -607,25 +691,12 @@ export default function Canvas() {
       }
     });
 
-    // 4. Sync Logic Checks (Advanced)
-    // "Relation became Weak" -> Attributes should be on Entity
-    // "Relation became Strong" -> Attributes should be on Relation
-    // We can check this by looking at where attributes are vs where they should be?
-    // Actually, the backend handles the migration. 
-    // But we can check for inconsistencies if we want.
-    // For example: If a relation has a Circle Link (Identifying), it should NOT have its own attributes (they should be migrated).
-
+    // 4. Broken Identifying (Circle) links check
     relationNodes.forEach(relation => {
       if (relation.type === 'inheritance') return;
-
       const links = relationLinks.filter(l => l.relation_id === relation.id);
       const hasCircle = links.some(l => l.link_type === 'circle');
-
       if (hasCircle) {
-        // Should not have attributes directly on it (unless they are keys? No, keys move too)
-        // Wait, the logic says "migrated_attributes" are cleared.
-        // But the attributes table `entity_id` might still point to relation if sync failed?
-        // Let's check if there are attributes on this relation.
         const relAttrs = attributes.filter(a => a.entity_id === relation.id);
         if (relAttrs.length > 0) {
           errors.push(`שגיאה: הקשר '${relation.name}' הוא מזהה (יש לו חץ עגול) אך עדיין יש לו תכונות משלו. נסה לרענן או לחבר מחדש.`);
@@ -634,7 +705,6 @@ export default function Canvas() {
     });
 
     // 5. Connectivity Check (Islands)
-    // Build adjacency list
     const adj = {};
     const allNodeIds = [...entities.map(e => e.id), ...relationNodes.map(r => r.id)];
     allNodeIds.forEach(id => adj[id] = []);
@@ -650,7 +720,6 @@ export default function Canvas() {
     allNodeIds.forEach(nodeId => {
       if (!visited.has(nodeId)) {
         components++;
-        // BFS/DFS
         const queue = [nodeId];
         visited.add(nodeId);
         while (queue.length > 0) {
@@ -670,9 +739,19 @@ export default function Canvas() {
       warnings.push(`שים לב: הדיאגרמה מכילה ${components} רכיבים נפרדים (איים). ודא שכל החלקים מחוברים כנדרש.`);
     }
 
+    return { errors, warnings };
+  };
+
+  const validateDiagram = () => {
+    const { errors, warnings } = getValidationResult();
+
     setValidationErrors(errors);
     setValidationWarnings(warnings);
     setShowValidationModal(true);
+
+    // Manual Validation: Update backend
+    const isValid = errors.length === 0;
+    updateBackendValidity(isValid);
   };
 
   // ===== Global MouseUp Listener for Dragging =====
@@ -1616,6 +1695,8 @@ export default function Canvas() {
           Relation (Click/Drag)
         </div>
 
+
+
         {/* ירושה (משולש) */}
         <div
           draggable={true}
@@ -2134,6 +2215,7 @@ export default function Canvas() {
               onConvertERD={handleConvertToERD}
               onResetERD={handleResetERD}
               onConvertSQL={handleConvertToSQL}
+              onResetSQL={handleResetSQL}
               erdResult={erdResult}
               isErdDirty={isErdDirty}
               sqlResult={sqlResult}

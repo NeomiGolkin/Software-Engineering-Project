@@ -13,7 +13,8 @@ export default function Sidebar({
     sqlResult,
     isGeneratingERD,
     isGeneratingSQL,
-    isSqlDirty
+    isSqlDirty,
+    onResetSQL
 }) {
     // Description State
     const [localDescription, setLocalDescription] = useState(description || "");
@@ -154,17 +155,29 @@ export default function Sidebar({
             {/* Bottom Section: SQL Conversion */}
             <div style={styles.section}>
                 <h3 style={styles.header}>המרת SQL</h3>
-                <button
-                    onClick={onConvertSQL}
-                    style={{
-                        ...styles.button,
-                        backgroundColor: isSqlDirty ? "#ffc107" : (sqlResult ? "#28a745" : "#007bff"),
-                        color: isSqlDirty ? "black" : "white",
-                    }}
-                    disabled={isGeneratingSQL}
-                >
-                    {isGeneratingSQL ? "ממיר..." : (isSqlDirty ? "המר מחדש ל-SQL (זוהו שינויים)" : (sqlResult ? "המר ל-SQL (עדכני)" : "המר ל-SQL"))}
-                </button>
+                <div style={{ display: "flex", gap: "10px", alignItems: "center" }}>
+                    <button
+                        onClick={onConvertSQL}
+                        style={{
+                            ...styles.button,
+                            backgroundColor: isSqlDirty ? "#ffc107" : (sqlResult ? "#28a745" : "#007bff"),
+                            color: isSqlDirty ? "black" : "white",
+                            flex: 1
+                        }}
+                        disabled={isGeneratingSQL}
+                    >
+                        {isGeneratingSQL ? "ממיר..." : (isSqlDirty ? "המר מחדש ל-SQL (זוהו שינויים)" : (sqlResult ? "המר ל-SQL (עדכני)" : "המר ל-SQL"))}
+                    </button>
+                    {sqlResult && (
+                        <button
+                            onClick={onResetSQL}
+                            style={{ ...styles.button, backgroundColor: "#dc3545", width: "40px" }} // Red X
+                            title="נקה המרה"
+                        >
+                            🗑️
+                        </button>
+                    )}
+                </div>
                 <textarea
                     readOnly
                     value={sqlResult}
