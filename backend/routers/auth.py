@@ -211,6 +211,7 @@ from fastapi import Cookie, Depends
 # Reusable dependency: Returns user_id if authenticated, else None
 async def get_optional_user_id(session_token: Optional[str] = Cookie(None)):
     if not session_token:
+        # For optional auth endpoints (like guest view), we return None instead of error
         return None
         
     try:
