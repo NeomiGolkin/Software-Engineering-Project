@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import { useNavigate } from 'react-router-dom';
+import { useAuth } from '../context/AuthContext';
 
 const styles = {
     container: {
@@ -72,6 +73,7 @@ const styles = {
 };
 
 export default function Dashboard() {
+    const { user, logout } = useAuth();
     const [diagrams, setDiagrams] = useState([]);
     const [hoveredDiagramId, setHoveredDiagramId] = useState(null);
     const [contextMenu, setContextMenu] = useState({ visible: false, x: 0, y: 0, diagramId: null });
@@ -178,7 +180,7 @@ export default function Dashboard() {
     }, []);
 
     const fetchDiagrams = () => {
-        axios.get('http://localhost:8000/diagrams')
+        axios.get('http://localhost:8000/diagrams', { withCredentials: true })
             .then(res => {
                 setDiagrams(res.data);
                 setLoading(false);
@@ -193,7 +195,7 @@ export default function Dashboard() {
         const name = window.prompt("Enter diagram name:");
         if (!name) return;
         console.log("Creating diagram with name:", name);
-        axios.post('http://localhost:8000/diagrams', { name: name, description: "" })
+        axios.post('http://localhost:8000/diagrams', { name: name, description: "" }, { withCredentials: true })
             .then(res => {
                 // Navigate to the new diagram
                 navigate(`/editor/${res.data.id}`);
@@ -222,7 +224,7 @@ export default function Dashboard() {
         if (!contextMenu.diagramId) return;
 
         if (window.confirm("Are you sure you want to delete this diagram? This action cannot be undone.")) {
-            axios.delete(`http://localhost:8000/diagrams/${contextMenu.diagramId}`)
+            axios.delete(`http://localhost:8000/diagrams/${contextMenu.diagramId}`, { withCredentials: true })
                 .then(() => {
                     setDiagrams(diagrams.filter(d => d.id !== contextMenu.diagramId));
                     setContextMenu({ ...contextMenu, visible: false });
@@ -311,6 +313,38 @@ export default function Dashboard() {
                         onMouseOut={e => e.target.style.backgroundColor = '#007bff'}
                     >
                         + New Project
+                    </button>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: '15px', marginLeft: '20px', paddingLeft: '20px', borderLeft: '1px solid #ddd' }}>
+                    {user && (
+                        <span style={{ fontSize: '14px', color: '#666', fontWeight: '500' }}>
+                            {user.email}
+                        </span>
+                    )}
+                    <button
+                        onClick={logout}
+                        style={{
+                            padding: '8px 16px',
+                            backgroundColor: 'white',
+                            color: '#dc3545',
+                            border: '1px solid #dc3545',
+                            borderRadius: '8px',
+                            fontSize: '14px',
+                            cursor: 'pointer',
+                            fontWeight: '500',
+                            transition: 'all 0.2s'
+                        }}
+                        onMouseOver={e => {
+                            e.target.style.backgroundColor = '#dc3545';
+                            e.target.style.color = 'white';
+                        }}
+                        onMouseOut={e => {
+                            e.target.style.backgroundColor = 'white';
+                            e.target.style.color = '#dc3545';
+                        }}
+                    >
+                        Logout
                     </button>
                 </div>
             </header>

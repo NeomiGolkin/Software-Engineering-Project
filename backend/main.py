@@ -9,6 +9,9 @@ import logic # Import our new logic module
 import sql_converter # Import new SQL converter
 from dotenv import load_dotenv
 from typing import List, Optional, Dict, Any
+from fastapi import APIRouter, Depends
+from routers import auth
+from routers.auth import get_optional_user_id
 
 # טענת משתני סביבה מקובץ .env
 load_dotenv()  # טוען משתני סביבה מקובץ .env
@@ -41,6 +44,11 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# ====================
+# Link routers
+# ====================
+app.include_router(auth.router)
 
 # ====================
 # Static Files - Serve preview images
@@ -658,8 +666,18 @@ class DiagramCreate(BaseModel):
     name: str = "New Diagram"  # New field
 
 @app.get("/diagrams")
-def get_diagrams():
-    response = supabase.table("diagram_metadata").select("*").order("updated_at", desc=True).execute()
+def get_diagrams(user_id: Optional[str] = Depends(get_optional_user_id)):
+    query = supabase.table("diagram_metadata").select("*").order("updated_at", desc=True)
+    
+    if user_id:
+        # Show User's diagrams
+        # Note: In a real "Sharing" feature, we might also show shared ones.
+        query = query.eq("user_id", user_id)
+    else:
+        # Guest Mode: Show diagrams with user_id is NULL (Public/Guest)
+        query = query.is_("user_id", "null")
+        
+    response = query.execute()
     return response.data
 
 
@@ -701,12 +719,13 @@ def upload_preview(diagram_id: str, preview: PreviewUpload):
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/diagrams")
-def create_diagram(diagram: DiagramCreate):
+def create_diagram(diagram: DiagramCreate, user_id: Optional[str] = Depends(get_optional_user_id)):
     response = supabase.table("diagram_metadata").insert({
         "name": diagram.name,
         "description": diagram.description,
         "is_erd_dirty": True,
-        "is_sql_dirty": True
+        "is_sql_dirty": True,
+        "user_id": user_id # Associate with creator (or NULL if guest)
     }).execute()
     if not response.data:
         raise HTTPException(status_code=500, detail="Failed to create diagram")
