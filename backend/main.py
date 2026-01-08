@@ -821,7 +821,9 @@ def update_entity(entity_id: str, entity: Entity):
 
         if curr_name != new_name or curr_weak != new_weak:
             print(f"--- [LOG] Logical change for Entity {entity_id}: Name '{curr_name}'->'{new_name}', Weak {curr_weak}->{new_weak} ---")
-            mark_diagram_dirty(entity.diagram_id)
+            # FIX: Use diagram_id from DB record if available
+            d_id = current_data.get("diagram_id") or entity.diagram_id
+            mark_diagram_dirty(d_id)
         else:
             # Logical fields are the same. Check if visual fields changed (just for logging)
             curr_x = current_data.get("x")
@@ -833,7 +835,7 @@ def update_entity(entity_id: str, entity: Entity):
     else:
         # Fallback if fetch failed
         print("--- [WARN] Could not fetch current entity data. Marking dirty to be safe. ---")
-        mark_diagram_dirty()
+        mark_diagram_dirty(entity.diagram_id)
         
     return response.data[0]
 
@@ -941,7 +943,9 @@ def update_attribute(attribute_id: str, attribute: Attribute):
             curr_key != new_key or 
             curr_origin != new_origin):
             print(f"--- [LOG] Logical change for Attribute {attribute_id} ---")
-            mark_diagram_dirty(attribute.diagram_id)
+            # FIX: Use diagram_id from DB
+            d_id = current_data.get("diagram_id") or attribute.diagram_id
+            mark_diagram_dirty(d_id)
         else:
             curr_x = current_data.get("x")
             curr_y = current_data.get("y")
@@ -951,26 +955,29 @@ def update_attribute(attribute_id: str, attribute: Attribute):
                 print(f"--- [LOG] No change detected for Attribute {attribute_id}. ---")
     else:
         print("--- [WARN] Could not fetch current attribute data. Marking dirty to be safe. ---")
-        mark_diagram_dirty()
+        mark_diagram_dirty(attribute.diagram_id)
 
     return response.data[0]
 
 
 @app.delete("/attributes/{attribute_id}")
 def delete_attribute(attribute_id: str):
-    attr_res = supabase.table("attributes").select("entity_id", "is_key").eq("id", attribute_id).execute()
+    # FIX: Fetch diagram_id too
+    attr_res = supabase.table("attributes").select("entity_id", "is_key", "diagram_id").eq("id", attribute_id).execute()
     entity_id = None
     was_key = False
+    diagram_id = None
     if attr_res.data:
         entity_id = attr_res.data[0]["entity_id"]
         was_key = attr_res.data[0]["is_key"]
+        diagram_id = attr_res.data[0]["diagram_id"]
 
     response = supabase.table("attributes").delete().eq("id", attribute_id).execute()
     
     if entity_id and was_key:
         update_connected_relations_for_entity(entity_id)
 
-    mark_diagram_dirty()
+    mark_diagram_dirty(diagram_id)
     return {"message": "Attribute deleted"}
 
 
@@ -1043,7 +1050,9 @@ def update_relation(relation_id: str, node: Relation):
             curr_type != new_type or 
             curr_weak != new_weak):
             print(f"--- [LOG] Logical change for Relation {relation_id} ---")
-            mark_diagram_dirty(node.diagram_id)
+            # FIX: Use diagram_id from DB
+            d_id = current_data.get("diagram_id") or node.diagram_id
+            mark_diagram_dirty(d_id)
         else:
             curr_x = current_data.get("x")
             curr_y = current_data.get("y")
@@ -1053,7 +1062,7 @@ def update_relation(relation_id: str, node: Relation):
                 print(f"--- [LOG] No change detected for Relation {relation_id}. ---")
     else:
         print("--- [WARN] Could not fetch current relation data. Marking dirty to be safe. ---")
-        mark_diagram_dirty()
+        mark_diagram_dirty(node.diagram_id)
         
     return response.data[0]
 
@@ -1150,7 +1159,15 @@ def create_relation_link(link: RelationLink):
     except Exception as e:
         print(f"--- [LOG] Error updating relation metadata: {e} ---")
 
-    mark_diagram_dirty(link.diagram_id)
+    # FIX: Ensure diagram_id is present
+    d_id = link.diagram_id
+    if not d_id:
+        # Fetch from relation if unknown
+        rel_data = supabase.table("relations").select("diagram_id").eq("id", link.relation_id).single().execute()
+        if rel_data.data:
+            d_id = rel_data.data["diagram_id"]
+            
+    mark_diagram_dirty(d_id)
     return created_link
 
 
@@ -1161,13 +1178,17 @@ def delete_relation_link_specific(relation_id: str, entity_id: str):
     """
     print(f"--- [LOG] Deleting link between Relation {relation_id} and Entity {entity_id} ---")
     try:
+        # FIX: Fetch diagram_id BEFORE deleting or from Relation
+        rel_res = supabase.table("relations").select("diagram_id").eq("id", relation_id).single().execute()
+        d_id = rel_res.data["diagram_id"] if rel_res.data else None
+        
         response = supabase.table("relation_links").delete().eq("relation_id", relation_id).eq("entity_id", entity_id).execute()
         
         # Recalculate metadata
         recalculate_migrated_attributes(relation_id)
         sync_inheritance(relation_id)
         
-        mark_diagram_dirty()
+        mark_diagram_dirty(d_id)
         return {"message": "Link deleted"}
     except Exception as e:
         print(f"--- [LOG] Error deleting relation link: {e} ---")
