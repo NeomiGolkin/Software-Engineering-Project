@@ -356,7 +356,10 @@ def sync_inheritance(relation_id: str):
                     "is_key": True,
                     "origin_entity_id": parent_id,
                     "x": 0,
-                    "y": 0
+                    "y": 0,
+                    # We need diagram_id for attributes now. 
+                    # Fetch it from child entity to be safe.
+                    "diagram_id": child_inherited[0]["diagram_id"] if child_inherited else supabase.table("entities").select("diagram_id").eq("id", child_id).single().execute().data["diagram_id"]
                 }).execute()
 
             # E. Recursive Propagate
@@ -583,7 +586,9 @@ def sync_circle_logic(relation_id: str):
                         "original_attribute_name": final_attr_name, # Use prefixed name
                         "source_entity_id": target_id,   # The one providing the key (B)
                         "current_entity_id": final_destination_id,  # The one absorbing it (A)
-                        "relation_link_id": target_link["id"]
+                        "relation_link_id": target_link["id"],
+                        # Need diagram_id. Fetch from key attribute or relation link
+                        "diagram_id": target_link["diagram_id"]
                     }, on_conflict="original_attribute_id, current_entity_id, relation_link_id").execute()
             
         # Action B: Move Relation's Attributes to Source(s)
