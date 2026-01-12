@@ -149,26 +149,29 @@ def verify_2fa(payload: Verify2FA, response: Response):
     # 2. Check DB for code
     res = supabase.table("users").select("*").eq("id", user_id).execute()
     if not res.data:
+        print(f"--- [AUTH DEBUG] User {user_id} not found ---")
         raise HTTPException(status_code=404, detail="User not found")
     
     db_user = res.data[0]
     
     # Verify Code
     if db_user["pending_two_fa_code"] != payload.code:
+        print(f"--- [AUTH DEBUG] Code Mismatch! DB: '{db_user['pending_two_fa_code']}' vs Received: '{payload.code}' ---")
         raise HTTPException(status_code=400, detail="Invalid 2FA code")
         
     # Verify Expiry
     # Parse ISO string to datetime
     expiry_str = db_user["pending_two_fa_expiry"]
-    # Handle potentially native/aware timestamps
-    # Supabase returns ISO strings.
-    # We should parse carefully.
     
     from dateutil import parser
     expiry_dt = parser.parse(expiry_str)
     
-    if datetime.now(timezone.utc) > expiry_dt:
+    now = datetime.now(timezone.utc)
+    if now > expiry_dt:
+         print(f"--- [AUTH DEBUG] Code Expired! Now: {now} > Expiry: {expiry_dt} ---")
          raise HTTPException(status_code=400, detail="Code expired")
+
+    print(f"--- [AUTH DEBUG] Success! Code '{payload.code}' matched. ---")
 
     # 3. Clear Code (Consume it)
     supabase.table("users").update({

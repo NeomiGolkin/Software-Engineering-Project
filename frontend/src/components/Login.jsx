@@ -109,10 +109,16 @@ export default function Login() {
                             type="text"
                             placeholder="123456"
                             value={code}
-                            onChange={(e) => setCode(e.target.value)}
+                            onChange={(e) => {
+                                const val = e.target.value.replace(/\D/g, '').trim();
+                                setCode(val);
+                            }}
                             required
+                            autoFocus
+                            autoComplete="one-time-code"
+                            inputMode="numeric"
                             maxLength={6}
-                            style={{ padding: '10px', borderRadius: '4px', border: '1px solid #ddd', textAlign: 'center', letterSpacing: '4px' }}
+                            style={{ padding: '10px', borderRadius: '4px', border: '1px solid #ddd', textAlign: 'center', letterSpacing: '4px', fontSize: '18px' }}
                         />
                         <button
                             type="submit"
