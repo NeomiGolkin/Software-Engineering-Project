@@ -224,7 +224,7 @@ async def get_optional_user_id(session_token: Optional[str] = Cookie(None)):
     except jwt.JWTError:
         return None
 
-# The /me endpoint can use get_optional_user_id or implement strict checking
+
 # The /me endpoint can use get_optional_user_id or implement strict checking
 @router.get("/me")
 async def me(user_id: Optional[str] = Depends(get_optional_user_id)):

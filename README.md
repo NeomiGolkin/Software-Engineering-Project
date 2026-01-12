@@ -1,20 +1,48 @@
-# Introduction 
-TODO: Give a short introduction of your project. Let this section explain the objectives or the motivation behind this project. 
+# ERD Diagram Builder Project
 
-# Getting Started
-TODO: Guide users through getting your code up and running on their own system. In this section you can talk about:
-1.	Installation process
-2.	Software dependencies
-3.	Latest releases
-4.	API references
+Welcome to the ERD Builder project!
+This system allows you to create ERD diagrams, manage entities, relationships, and attributes, and automatically convert them into SQL script.
 
-# Build and Test
-TODO: Describe and show how to build your code and run the tests. 
+##  Tech Stack
 
-# Contribute
-TODO: Explain how other users and developers can contribute to make your code better. 
+*   **Frontend**: React (Vite)
+*   **Backend**: Python (FastAPI)
+*   **Database**: Supabase (PostgreSQL)
 
-If you want to learn more about creating good readme files then refer the following [guidelines](https://docs.microsoft.com/en-us/azure/devops/repos/git/create-a-readme?view=azure-devops). You can also seek inspiration from the below readme files:
-- [ASP.NET Core](https://github.com/aspnet/Home)
-- [Visual Studio Code](https://github.com/Microsoft/vscode)
-- [Chakra Core](https://github.com/Microsoft/ChakraCore)
+##  Key Features
+
+*   **User Management**: Registration, Login, Two-Factor Authentication (Simulated 2FA), Profile Editing, and Account Deletion.
+*   **Diagram Editor**: Create entities, attributes, and relationships via drag-and-drop (Canvas).
+*   **SQL Generation**: Automatic conversion of the diagram to SQL (DDL) code.
+*   **Security**: Secure access to private diagrams.
+*   **Guest Mode**: Try the system without registration.
+
+## 🛠️ Installation & Running
+
+### 1. Backend
+The server runs on port `8000`.
+
+```bash
+cd backend
+# Install dependencies (First time only)
+pip install -r requirements.txt
+
+# Run the server
+uvicorn main:app --reload
+```
+
+### 2. Frontend
+The application runs on port `5173`.
+
+```bash
+cd frontend
+# Install dependencies (First time only)
+npm install
+
+# Run the app
+npm run dev
+```
+
+##  Auth & Testing
+*   You can register with any email.
+*   The 2FA code is printed to the browser Console and the Backend terminal for development purposes.
