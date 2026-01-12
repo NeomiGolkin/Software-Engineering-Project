@@ -225,6 +225,7 @@ async def get_optional_user_id(session_token: Optional[str] = Cookie(None)):
         return None
 
 # The /me endpoint can use get_optional_user_id or implement strict checking
+# The /me endpoint can use get_optional_user_id or implement strict checking
 @router.get("/me")
 async def me(user_id: Optional[str] = Depends(get_optional_user_id)):
     if not user_id:
@@ -235,3 +236,72 @@ async def me(user_id: Optional[str] = Depends(get_optional_user_id)):
         raise HTTPException(status_code=401, detail="User not found")
             
     return res.data[0]
+
+class UserUpdate(BaseModel):
+    email: Optional[EmailStr] = None
+    password: Optional[str] = None
+
+@router.put("/me")
+async def update_me(payload: UserUpdate, user_id: Optional[str] = Depends(get_optional_user_id)):
+    if not user_id:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    
+    updates = {}
+    if payload.email:
+        # Check uniqueness
+        res = supabase.table("users").select("id").eq("email", payload.email).neq("id", user_id).execute()
+        if res.data:
+            raise HTTPException(status_code=400, detail="Email already taken")
+        updates["email"] = payload.email
+        
+    if payload.password:
+        updates["password_hash"] = get_password_hash(payload.password)
+        
+    if not updates:
+        return {"message": "No changes requested"}
+        
+    supabase.table("users").update(updates).eq("id", user_id).execute()
+    
+    # Fetch updated
+    res = supabase.table("users").select("id, email, created_at").eq("id", user_id).execute()
+    return res.data[0]
+
+@router.delete("/me")
+async def delete_me(response: Response, user_id: Optional[str] = Depends(get_optional_user_id)):
+    if not user_id:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+        
+    # Cascade Delete: Diagrams -> Entities/Relations/Attributes/Links
+    # 1. Get all user diagrams
+    diagrams_res = supabase.table("diagram_metadata").select("id").eq("user_id", user_id).execute()
+    diagram_ids = [d["id"] for d in (diagrams_res.data or [])]
+    
+    print(f"--- [AUTH] Deleting User {user_id} and {len(diagram_ids)} diagrams ---")
+    
+    # 2. Delete Contents for each diagram
+    # Ideally should use SQL Cascade or a Supabase Edge Function, but doing it in code for now.
+    # To optimize, we can use "in" queries if Supabase supports it well on delete for large sets.
+    # Or loop loop (slow but safe).
+    for d_id in diagram_ids:
+        try:
+             supabase.table("entities").delete().eq("diagram_id", d_id).neq("id", "00000000-0000-0000-0000-000000000000").execute()
+             supabase.table("attributes").delete().eq("diagram_id", d_id).neq("id", "00000000-0000-0000-0000-000000000000").execute()
+             supabase.table("relation_links").delete().eq("diagram_id", d_id).neq("id", "00000000-0000-0000-0000-000000000000").execute()
+             supabase.table("relations").delete().eq("diagram_id", d_id).neq("id", "00000000-0000-0000-0000-000000000000").execute()
+             # Also delete preview image? 
+             # ...
+        except Exception as e:
+            print(f"Error deleting contents for diagram {d_id}: {e}")
+
+    # 3. Delete Diagrams
+    if diagram_ids:
+        supabase.table("diagram_metadata").delete().in_("id", diagram_ids).execute()
+        
+    # 4. Delete User
+    supabase.table("users").delete().eq("id", user_id).execute()
+    
+    # 5. Logout
+    response.delete_cookie("session_token")
+    
+    return {"message": "Account deleted successfully"}
+

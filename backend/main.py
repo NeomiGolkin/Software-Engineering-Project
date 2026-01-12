@@ -1102,7 +1102,13 @@ def get_diagram_metadata(diagram_id: str):
     # If no metadata exists, return default
     return {"id": None, "description": ""}
 
+@app.get("/")
+def root():
+    return {"message": "Backend is running. Go to http://localhost:5173 to use the app."}
 
+@app.get("/health")
+def health_check():
+    return {"status": "ok"}
 
 
 @app.put("/diagram-metadata")

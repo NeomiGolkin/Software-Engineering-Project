@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import ProfileModal from './ProfileModal';
 
 const styles = {
     container: {
@@ -80,6 +81,7 @@ export default function Dashboard() {
     const [viewMode, setViewMode] = useState(() => localStorage.getItem('dashboardViewMode') || 'grid');
     const [loading, setLoading] = useState(true);
     const [searchQuery, setSearchQuery] = useState("");
+    const [showProfile, setShowProfile] = useState(false);
 
     // Advanced Search States
     const [showAdvanced, setShowAdvanced] = useState(false);
@@ -318,9 +320,45 @@ export default function Dashboard() {
 
                 <div style={{ display: 'flex', alignItems: 'center', gap: '15px', marginLeft: '20px', paddingLeft: '20px', borderLeft: '1px solid #ddd' }}>
                     {user && (
-                        <span style={{ fontSize: '14px', color: '#666', fontWeight: '500' }}>
-                            {user.email}
-                        </span>
+                        <>
+                            <span
+                                onClick={() => setShowProfile(true)}
+                                style={{
+                                    fontSize: '14px',
+                                    color: '#666',
+                                    fontWeight: '500',
+                                    cursor: 'pointer',
+                                    textDecoration: 'underline'
+                                }}
+                                title="Edit Profile"
+                            >
+                                {user.email}
+                            </span>
+                            <button
+                                onClick={() => setShowProfile(true)}
+                                style={{
+                                    padding: '8px 16px',
+                                    backgroundColor: 'white',
+                                    color: '#007bff',
+                                    border: '1px solid #007bff',
+                                    borderRadius: '8px',
+                                    fontSize: '14px',
+                                    cursor: 'pointer',
+                                    fontWeight: '500',
+                                    transition: 'all 0.2s'
+                                }}
+                                onMouseOver={e => {
+                                    e.target.style.backgroundColor = '#007bff';
+                                    e.target.style.color = 'white';
+                                }}
+                                onMouseOut={e => {
+                                    e.target.style.backgroundColor = 'white';
+                                    e.target.style.color = '#007bff';
+                                }}
+                            >
+                                Profile
+                            </button>
+                        </>
                     )}
                     <button
                         onClick={logout}
@@ -348,6 +386,8 @@ export default function Dashboard() {
                     </button>
                 </div>
             </header>
+
+            {showProfile && <ProfileModal onClose={() => setShowProfile(false)} />}
 
             {/* Advanced Filters Panel */}
             {showAdvanced && (
