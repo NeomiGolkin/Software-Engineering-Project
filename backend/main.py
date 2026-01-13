@@ -747,8 +747,45 @@ def get_entities(diagram_id: str):
     return response.data
 
 
+# ====================
+# Helper: Verify Diagram Ownership
+# ====================
+def verify_diagram_ownership(diagram_id: str, user_id: str | None):
+    """
+    Verifies that the current user owns the diagram.
+    - If diagram is Public (user_id is NULL), allow access.
+    - If diagram has user_id, it must match current user_id.
+    """
+    if not diagram_id:
+        return 
+        
+    try:
+        res = supabase.table("diagram_metadata").select("user_id").eq("id", diagram_id).single().execute()
+        if not res.data:
+            return 
+            
+        owner_id = res.data["user_id"]
+        
+        # 1. Public Diagram (Guest Mode)
+        if owner_id is None:
+            return
+
+        # 2. Private Diagram
+        if owner_id != user_id:
+            print(f"--- [AUTH] Access Denied: User {user_id} tried to access {diagram_id} owned by {owner_id} ---")
+            raise HTTPException(status_code=403, detail="You do not have permission to modify this diagram")
+            
+    except HTTPException:
+        raise
+    except Exception as e:
+        print(f"--- [LOG] Error verifying ownership: {e} ---")
+        raise HTTPException(status_code=500, detail="Authorization check failed")
+
+
 @app.delete("/diagrams/{diagram_id}")
-def delete_diagram(diagram_id: str):
+def delete_diagram(diagram_id: str, user_id: Optional[str] = Depends(get_optional_user_id)):
+    # 1. Verify Ownership
+    verify_diagram_ownership(diagram_id, user_id)
     # 1. Delete all contents (Entities, Attributes, Relations, Links)
     # Reusing the logic from delete_all_entities but calling explicitly
     print(f"--- [LOG] Deleting Diagram {diagram_id} ---")
@@ -778,7 +815,8 @@ def delete_diagram(diagram_id: str):
 
 
 @app.post("/entities")
-def create_entity(entity: Entity):
+def create_entity(entity: Entity, user_id: Optional[str] = Depends(get_optional_user_id)):
+    verify_diagram_ownership(entity.diagram_id, user_id)
     print(f"--- [LOG] Creating Entity: {entity.name} at ({entity.x}, {entity.y}) ---")
     try:
         response = supabase.table("entities").insert({
@@ -800,11 +838,17 @@ def create_entity(entity: Entity):
 
 
 @app.put("/entities/{entity_id}")
-def update_entity(entity_id: str, entity: Entity):
+def update_entity(entity_id: str, entity: Entity, user_id: Optional[str] = Depends(get_optional_user_id)):
     # Fetch current state to check for logical changes
     # Use limit(1) instead of single() for robustness
     current_res = supabase.table("entities").select("*").eq("id", entity_id).limit(1).execute()
     current_data = current_res.data[0] if current_res.data else None
+    
+    # Verify ownership using diagram_id from stored entity (or fallback to payload if missing)
+    if current_data:
+        verify_diagram_ownership(current_data["diagram_id"], user_id)
+    elif entity.diagram_id:
+        verify_diagram_ownership(entity.diagram_id, user_id)
 
     response = supabase.table("entities").update({
         "name": entity.name,
@@ -846,7 +890,8 @@ def update_entity(entity_id: str, entity: Entity):
 
 
 @app.delete("/entities")
-def delete_all_entities(diagram_id: str):
+def delete_all_entities(diagram_id: str, user_id: Optional[str] = Depends(get_optional_user_id)):
+    verify_diagram_ownership(diagram_id, user_id)
     print(f"--- [LOG] Deleting ALL entities, attributes and relations for diagram {diagram_id} ---")
     try:
         supabase.table("entities").delete().eq("diagram_id", diagram_id).neq("id", "00000000-0000-0000-0000-000000000000").execute()
@@ -883,7 +928,8 @@ def get_attributes(diagram_id: str):
 
 
 @app.post("/attributes")
-def create_attribute(attribute: Attribute):
+def create_attribute(attribute: Attribute, user_id: Optional[str] = Depends(get_optional_user_id)):
+    verify_diagram_ownership(attribute.diagram_id, user_id)
     response = supabase.table("attributes").insert({
         "entity_id": attribute.entity_id,
         "name": attribute.name,
@@ -917,10 +963,16 @@ def create_attribute(attribute: Attribute):
 
 
 @app.put("/attributes/{attribute_id}")
-def update_attribute(attribute_id: str, attribute: Attribute):
+def update_attribute(attribute_id: str, attribute: Attribute, user_id: Optional[str] = Depends(get_optional_user_id)):
     # Fetch current state
     current_res = supabase.table("attributes").select("*").eq("id", attribute_id).limit(1).execute()
     current_data = current_res.data[0] if current_res.data else None
+    
+    if not current_data:
+        raise HTTPException(status_code=404, detail="Attribute not found")
+
+    d_id = current_data.get("diagram_id") or attribute.diagram_id
+    verify_diagram_ownership(d_id, user_id)
 
     response = supabase.table("attributes").update({
         "name": attribute.name,
@@ -966,7 +1018,21 @@ def update_attribute(attribute_id: str, attribute: Attribute):
 
 
 @app.delete("/attributes/{attribute_id}")
-def delete_attribute(attribute_id: str):
+def delete_attribute(attribute_id: str, user_id: Optional[str] = Depends(get_optional_user_id)):
+    # FIX: Fetch diagram_id too
+    attr_res = supabase.table("attributes").select("entity_id", "is_key", "diagram_id").eq("id", attribute_id).execute()
+    entity_id = None
+    was_key = False
+    diagram_id = None
+    if attr_res.data:
+        entity_id = attr_res.data[0]["entity_id"]
+        was_key = attr_res.data[0]["is_key"]
+        diagram_id = attr_res.data[0]["diagram_id"]
+    
+    if not diagram_id:
+        return {"message": "Attribute not found or has no diagram_id"}
+
+    verify_diagram_ownership(diagram_id, user_id)
     # FIX: Fetch diagram_id too
     attr_res = supabase.table("attributes").select("entity_id", "is_key", "diagram_id").eq("id", attribute_id).execute()
     entity_id = None
@@ -998,7 +1064,8 @@ def get_relations(diagram_id: str):
 
 
 @app.post("/relation-nodes")
-def create_relation(node: Relation):
+def create_relation(node: Relation, user_id: Optional[str] = Depends(get_optional_user_id)):
+    verify_diagram_ownership(node.diagram_id, user_id)
     try:
         # Initialize with empty list and 0 count
         response = supabase.table("relations").insert({
@@ -1024,10 +1091,16 @@ def create_relation(node: Relation):
 
 
 @app.put("/relation-nodes/{relation_id}")
-def update_relation(relation_id: str, node: Relation):
+def update_relation(relation_id: str, node: Relation, user_id: Optional[str] = Depends(get_optional_user_id)):
     # Fetch current state
     current_res = supabase.table("relations").select("*").eq("id", relation_id).limit(1).execute()
     current_data = current_res.data[0] if current_res.data else None
+    
+    if not current_data:
+        raise HTTPException(status_code=404, detail="Relation not found")
+
+    d_id = current_data.get("diagram_id") or node.diagram_id
+    verify_diagram_ownership(d_id, user_id)
 
     # Only update name/x/y from frontend drag/rename
     # Metadata is updated via links
@@ -1073,7 +1146,8 @@ def update_relation(relation_id: str, node: Relation):
 
 
 @app.delete("/relation-nodes")
-def delete_all_relations_endpoint(diagram_id: str):
+def delete_all_relations_endpoint(diagram_id: str, user_id: Optional[str] = Depends(get_optional_user_id)):
+    verify_diagram_ownership(diagram_id, user_id)
     supabase.table("relations").delete().eq("diagram_id", diagram_id).neq("id", "00000000-0000-0000-0000-000000000000").execute()
     mark_diagram_dirty(diagram_id)
     return {"message": "Deleted all relations."}
@@ -1089,7 +1163,8 @@ def get_relation_links(diagram_id: str):
 
 
 @app.delete("/relation-links")
-def delete_all_relation_links(diagram_id: str):
+def delete_all_relation_links(diagram_id: str, user_id: Optional[str] = Depends(get_optional_user_id)):
+    verify_diagram_ownership(diagram_id, user_id)
     supabase.table("relation_links").delete().eq("diagram_id", diagram_id).neq("id", "00000000-0000-0000-0000-000000000000").execute()
     mark_diagram_dirty(diagram_id)
     return {"message": "Deleted all relation links."}
@@ -1117,9 +1192,12 @@ def health_check():
 
 
 @app.put("/diagram-metadata")
-def update_diagram_metadata(metadata: DiagramMetadata):
+def update_diagram_metadata(metadata: DiagramMetadata, user_id: Optional[str] = Depends(get_optional_user_id)):
     print(f"--- [LOG] Updating Metadata for {metadata.id} ---")
     if metadata.id:
+        # Verify ownership
+        verify_diagram_ownership(metadata.id, user_id)
+        
         # Check current state
         res = supabase.table("diagram_metadata").select("*").eq("id", metadata.id).limit(1).execute()
         if res.data:
@@ -1131,25 +1209,24 @@ def update_diagram_metadata(metadata: DiagramMetadata):
              return response.data[0]
         
         # Fallback to old behavior if no ID
-        row_id = res.data[0]["id"]
-        response = supabase.table("diagram_metadata").update({
-            "name": metadata.name,
-            "description": metadata.description
-        }).eq("id", row_id).execute()
-        return response.data[0]
+        pass
     else:
         # Create new
         response = supabase.table("diagram_metadata").insert({
             "name": metadata.name,
-            "description": metadata.description
+            "description": metadata.description,
+            "user_id": user_id
         }).execute()
         return response.data[0]
+        
+    return {"error": "Invalid operation"}
         
 
 
 
 @app.post("/relation-links")
-def create_relation_link(link: RelationLink):
+def create_relation_link(link: RelationLink, user_id: Optional[str] = Depends(get_optional_user_id)):
+    verify_diagram_ownership(link.diagram_id, user_id)
     # 1. Create the link
     response = supabase.table("relation_links").insert({
         "relation_id": link.relation_id,
@@ -1183,7 +1260,7 @@ def create_relation_link(link: RelationLink):
 
 
 @app.delete("/relation-links/{relation_id}/{entity_id}")
-def delete_relation_link_specific(relation_id: str, entity_id: str):
+def delete_relation_link_specific(relation_id: str, entity_id: str, user_id: Optional[str] = Depends(get_optional_user_id)):
     """
     Deletes a specific link between a relation and an entity.
     """
@@ -1207,7 +1284,7 @@ def delete_relation_link_specific(relation_id: str, entity_id: str):
 
 
 @app.put("/relation-links/{link_id}")
-def update_relation_link(link_id: str, link: RelationLink):
+def update_relation_link(link_id: str, link: RelationLink, user_id: Optional[str] = Depends(get_optional_user_id)):
     """
     Updates a relation link (e.g. changing link_type from solid to dashed).
     """
@@ -1234,9 +1311,8 @@ def update_relation_link(link_id: str, link: RelationLink):
 
 
 @app.delete("/relation-links")
-def delete_all_relation_links():
-    supabase.table("relation_links").delete().neq("id", "00000000-0000-0000-0000-000000000000").execute()
-    return {"message": "Deleted all relation links."}
+def delete_all_relation_links_legacy():
+    raise HTTPException(status_code=403, detail="Global delete not allowed")
 
 @app.get("/convert/erd")
 def convert_to_erd(diagram_id: str):
