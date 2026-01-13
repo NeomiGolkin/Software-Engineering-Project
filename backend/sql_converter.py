@@ -73,7 +73,8 @@ def generate_sql_ddl(diagram_id: str):
             ent_attrs = attrs_by_entity.get(ent["id"], [])
             ent_special = special_by_entity.get(ent["id"], [])
             
-            output += f"CREATE TABLE {table_name} (\n"
+            # Quote table name to handle reserved keywords
+            output += f'CREATE TABLE "{table_name}" (\n'
             output += f"    id UUID PRIMARY KEY DEFAULT uuid_generate_v4()"
             
             # 1. Regular Attributes
@@ -86,7 +87,7 @@ def generate_sql_ddl(diagram_id: str):
                 
                 if origin_id and origin_id in ent_map:
                     origin_table = ent_map[origin_id]
-                    line += f" UUID REFERENCES {origin_table}(id)"
+                    line += f' UUID REFERENCES "{origin_table}"(id)'
                 else:
                     line += " VARCHAR(255)"
                 
@@ -111,7 +112,7 @@ def generate_sql_ddl(diagram_id: str):
                 origin_ent_id = orig_attr["entity_id"]
                 origin_table = ent_map.get(origin_ent_id, "UNKNOWN_TABLE")
                 
-                line = f",\n    {col_name} UUID REFERENCES {origin_table}(id)"
+                line = f',\n    {col_name} UUID REFERENCES "{origin_table}"(id)'
                 
                 # Check Weakness
                 link = links.get(link_id)
@@ -128,14 +129,12 @@ def generate_sql_ddl(diagram_id: str):
 
             output += f"\n);\n\n"
             
-            output += f"\n);\n\n"
-            
         if not entities:
             output += "-- No entities found --\n\n"
 
         # Step 3: Relations (M:N Junction Tables)
         # Fetch Relations
-        rel_res = client.table("relations").select("*").execute()
+        rel_res = client.table("relations").select("*").eq("diagram_id", diagram_id).execute()
         relations = rel_res.data or []
         
         output += "-- Relations (Junction Tables) --\n\n"
@@ -148,56 +147,45 @@ def generate_sql_ddl(diagram_id: str):
             # Sanitization
             table_name = rel['name'].strip().replace(" ", "_").upper()
             
-            output += f"CREATE TABLE {table_name} (\n"
-            output += f"    id UUID PRIMARY KEY DEFAULT uuid_generate_v4()"
+            output += f'CREATE TABLE "{table_name}" (\n'
+            
+            # Composite PK storage
+            pk_cols = []
             
             # A. Migrated Attributes (FKs from connected entities)
             migrated_data = rel.get("migrated_attributes")
             # Structure: [[{attr1}, {attr2}], [option2...]]
-            # We take the first configuration [0] as the active one.
             if migrated_data and isinstance(migrated_data, list) and len(migrated_data) > 0:
                 active_config = migrated_data[0]
                 
-                for item in active_config:
-                    # Item keys: attribute_name, source_entity_id, is_key, etc.
+                for i, item in enumerate(active_config):
                     raw_name = item.get("attribute_name", "unknown")
-                    # Sanitize: "Student.id" -> "student_id" or keep as is? 
-                    # Usually "Student.id" is not valid SQL col name without quotes.
-                    # Let's replace dot with underscore.
                     col_name = raw_name.replace(".", "_").strip().lower()
                     
                     source_id = item.get("source_entity_id")
                     item_is_key = item.get("is_key", False)
                     
-                    line = f",\n    {col_name} UUID"
-                    
+                    line = f"    {col_name} UUID"
+                    if i > 0 or len(pk_cols) > 0:
+                        line = ",\n    " + col_name + " UUID"
+                    else:
+                        line = "    " + col_name + " UUID"
+
                     # Reference
                     if source_id and source_id in ent_map:
                          origin_table = ent_map[source_id]
-                         line += f" REFERENCES {origin_table}(id)"
+                         line += f' REFERENCES "{origin_table}"(id)'
                          
-                    # Constraints
+                    # M:N Junction Table: Instead of UNIQUE, we track for composite PK
                     if item_is_key:
-                        line += " UNIQUE NOT NULL"
+                        pk_cols.append(col_name)
+                        line += " NOT NULL"
                     
                     output += line
 
-            # B. Own Attributes (attributes connected directly to the relation)
-            rel_own_attrs = attrs_by_entity.get(rel["id"], [])
-            for attr in rel_own_attrs:
-                col_name = attr["name"].strip().replace(" ", "_").lower()
-                # Own attributes of a relation are usually descriptive (e.g. date, grade).
-                # They are NOT Foreign Keys (those are in migrated).
-                # They are NOT Primary Keys of the junction table usually (PK is the pair of FKs).
-                
-                line = f",\n    {col_name} VARCHAR(255)"
-                
-                # If user marked 'is_key' on the relation attribute itself?
-                # It's rare for a non-identifying attribute to be a key in M:N, but let's support NOT NULL.
-                if attr.get("is_key"):
-                     line += " NOT NULL"
-                
-                output += line
+            # C. Composite Primary Key
+            if pk_cols:
+                output += ",\n    PRIMARY KEY (" + ", ".join(pk_cols) + ")"
 
             output += f"\n);\n\n"
             

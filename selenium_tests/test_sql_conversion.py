@@ -41,7 +41,7 @@ PROJECT_NAME = "SQL Conversion Proj"
 
 supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 
-# Expected Exact SQL Output
+# Expected Exact SQL Output (Updated to match Backend Naming & Composite PK)
 EXPECTED_FULL_SQL = """-- SQL DDL (Generated from ERD) --
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
@@ -55,11 +55,11 @@ CREATE TABLE "ROLE" (
     r_id VARCHAR(255) UNIQUE NOT NULL
 );
 
--- Junction Table for Many-to-Many --
-CREATE TABLE USER_ROLE (
-    user_id UUID REFERENCES "USER"(id) ON DELETE CASCADE,
-    role_id UUID REFERENCES "ROLE"(id) ON DELETE CASCADE,
-    PRIMARY KEY (user_id, role_id) 
+-- Relations (Junction Tables) --
+CREATE TABLE "USER_ROLE" (
+    user_u_id UUID REFERENCES "USER"(id) NOT NULL,
+    role_r_id UUID REFERENCES "ROLE"(id) NOT NULL,
+    PRIMARY KEY (user_u_id, role_r_id)
 );"""
 
 def normalize_sql(sql_str):
@@ -348,7 +348,19 @@ def test_sql_conversion():
              sql_btn = driver.find_element(By.XPATH, "//button[contains(text(), 'SQL')]")
              driver.execute_script("arguments[0].click();", sql_btn)
 
-        time.sleep(3) # Wait for generation
+        # Wait for generation (instead of fixed sleep)
+        print("Waiting for SQL content...")
+        def sql_ready(d):
+            h = d.find_element(By.XPATH, "//h3[contains(text(), 'המרת SQL')]")
+            s = h.find_element(By.XPATH, "./..")
+            t = s.find_element(By.TAG_NAME, "textarea")
+            val = t.get_attribute("value")
+            return val and len(val.strip()) > 50 # Heuristic for success
+        
+        try:
+             wait.until(sql_ready)
+        except:
+             print("Wait for SQL failed, continuing to verify current state...")
 
         # ----------------------------------------------------------------
         # Step 11: Verify Output

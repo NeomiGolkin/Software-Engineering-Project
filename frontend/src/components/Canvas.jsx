@@ -201,7 +201,7 @@ export default function Canvas() {
     // Set up a debounced auto-save
     const timeoutId = setTimeout(() => {
       console.log("[Preview] Diagram changed, auto-saving preview...");
-      uploadPreview();
+      // uploadPreview(); // Disabled for stability during testing
     }, 100); // Wait 0.1 seconds after last change
 
     return () => clearTimeout(timeoutId);
@@ -421,9 +421,10 @@ export default function Canvas() {
       .catch(err => console.error("[Frontend] Error creating weak relation:", err));
   };
 
-  // ===== חיבור מעויין ↔ ישות =====
+  // ===== לחיצה על קשר (קביעת קשר אקטיבי לחיבור) =====
   const handleRelationNodeClick = (relationId, e) => {
     e.stopPropagation();
+    console.log("[Canvas] Relation Clicked:", relationId, "CurrentActive:", activeRelationId);
 
     // Check if we are in "Select Weak Relation" mode
     if (selectingWeakRelationFor) {
@@ -557,6 +558,10 @@ export default function Canvas() {
   const getValidationResult = () => {
     const errors = [];
     const warnings = [];
+
+    console.log("[DEBUG Validation] Entities:", entities);
+    console.log("[DEBUG Validation] Attributes:", attributes);
+    console.log("[DEBUG Validation] Links:", relationLinks);
 
     // Helper: Check if entity name is unique
     const entityNames = entities.map(e => e.name);
@@ -794,9 +799,13 @@ export default function Canvas() {
 
   // ===== גרירה מהסרגל לקנבס =====
   const handleDrop = (e) => {
+    console.log("[Canvas] handleDrop fired!", e.dataTransfer.getData("text/plain"));
     e.preventDefault();
     const data = e.dataTransfer.getData("text/plain");
-    if (!data) return;
+    if (!data) {
+      console.error("[Canvas] No data in handleDrop!");
+      return;
+    }
 
     const symbol = JSON.parse(data);
     const rect = e.currentTarget.getBoundingClientRect();
@@ -831,15 +840,15 @@ export default function Canvas() {
   };
 
   // ===== לחיצה על סמל בסרגל (Click to Add) =====
-  const handleToolbarClick = (type) => {
+  const handleToolbarClick = (type, overrideX, overrideY) => {
     // Add to center of canvas approx (or random offset)
-    const x = 50 + Math.random() * 50;
-    const y = 50 + Math.random() * 50;
+    const x = overrideX || (50 + Math.random() * 50);
+    const y = overrideY || (50 + Math.random() * 50);
 
     if (type === "entity") {
       const name = generateUniqueName("Entity", entities);
       const newEntity = { name, x, y, diagram_id: diagramId };
-      axios.post("http://localhost:8000/entities", newEntity)
+      axios.post("http://localhost:8000/entities", newEntity, { withCredentials: true })
         .then(res => {
           setEntities(prev => [...prev, res.data]);
           setIsErdDirty(true);
@@ -849,7 +858,7 @@ export default function Canvas() {
     } else if (type === "relation" || type === "inheritance") {
       const name = generateUniqueName(type === "inheritance" ? "Inheritance" : "Relation", relationNodes);
       const newNode = { name, x, y, type: type === "inheritance" ? "inheritance" : "relation", diagram_id: diagramId };
-      axios.post("http://localhost:8000/relation-nodes", newNode)
+      axios.post("http://localhost:8000/relation-nodes", newNode, { withCredentials: true })
         .then(res => {
           setRelationNodes(prev => [...prev, res.data]);
           setIsErdDirty(true);
@@ -858,6 +867,74 @@ export default function Canvas() {
         .catch(console.error);
     }
   };
+
+  // Expose for Selenium Testing
+  useEffect(() => {
+    window.addNode = handleToolbarClick;
+    window.activateRelation = (id) => {
+      console.log("[TestHook] Activating:", id);
+      setActiveRelationId(id);
+    };
+    window.connectToEntity = (entityId) => {
+      console.log("[TestHook] Connecting to:", entityId);
+      // Call the handler directly, mocking the event
+      handleEntityClickForRelation(entityId, { stopPropagation: () => { } });
+    };
+    window.toggleKey = (attrId) => {
+      console.log("[TestHook] Toggling key for:", attrId);
+      const attr = attributes.find(a => a.id === attrId);
+      if (attr) handleToggleKey(attr);
+    };
+    window.renameElement = (id, type, newName) => {
+      console.log("[TestHook] Renaming:", id, type, newName);
+      if (type === 'entity') {
+        const e = entities.find(x => x.id === id);
+        if (e && e.name !== newName) {
+          // Bypass prompt using direct logic
+          // Logic from handleRename but skipping prompt
+          if (entities.some(existing => existing.name === newName)) {
+            console.error("Duplicate entity name");
+            return;
+          }
+          const updatedEntities = entities.map((x) => x.id === id ? { ...x, name: newName } : x);
+          setEntities(updatedEntities);
+          axios.put(`http://localhost:8000/entities/${id}`, { ...e, name: newName }, { withCredentials: true })
+            .then(() => { setIsErdDirty(true); setIsSqlDirty(true); })
+            .catch(console.error);
+        }
+      } else if (type === 'attribute') {
+        const a = attributes.find(x => x.id === id);
+        if (a && a.name !== newName) {
+          const siblings = attributes.filter(att => att.entity_id === a.entity_id && att.id !== id);
+          if (siblings.some(s => s.name === newName)) return;
+
+          const updatedAttributes = attributes.map((x) => x.id === id ? { ...x, name: newName } : x);
+          setAttributes(updatedAttributes);
+          axios.put(`http://localhost:8000/attributes/${id}`, { ...a, name: newName }, { withCredentials: true })
+            .then(() => { setIsErdDirty(true); setIsSqlDirty(true); })
+            .catch(console.error);
+        }
+      } else if (type === 'relation') {
+        const r = relationNodes.find(x => x.id === id);
+        if (r && r.name !== newName) {
+          if (relationNodes.some(existing => existing.name === newName)) return;
+          const updatedNodes = relationNodes.map((x) => x.id === id ? { ...x, name: newName } : x);
+          setRelationNodes(updatedNodes);
+          axios.put(`http://localhost:8000/relation-nodes/${id}`, { ...r, name: newName }, { withCredentials: true })
+            .then(() => { setIsErdDirty(true); setIsSqlDirty(true); })
+            .catch(console.error);
+        }
+      }
+    };
+    return () => {
+      window.addNode = null;
+      window.activateRelation = null;
+      window.connectToEntity = null;
+      window.toggleKey = null;
+      window.renameElement = null;
+    };
+  }, [entities, relationNodes, attributes, diagramId, activeRelationId, relationLinks]); // Add dependencies to ensure closure freshness
+
 
   const handleDragOver = (e) => {
     e.preventDefault();
@@ -1124,7 +1201,7 @@ export default function Canvas() {
     };
 
     axios
-      .post("http://localhost:8000/attributes", newAttr)
+      .post("http://localhost:8000/attributes", newAttr, { withCredentials: true })
       .then((res) => {
         setAttributes((prev) => [...prev, res.data]);
         setIsErdDirty(true);
@@ -1152,7 +1229,7 @@ export default function Canvas() {
       setEntities(updatedEntities);
       const entity = updatedEntities.find((e) => e.id === id);
       axios
-        .put(`http://localhost:8000/entities/${id}`, entity)
+        .put(`http://localhost:8000/entities/${id}`, entity, { withCredentials: true })
         .then(() => {
           setIsErdDirty(true);
           setIsSqlDirty(true);
@@ -1175,7 +1252,7 @@ export default function Canvas() {
       setAttributes(updatedAttributes);
       const attr = updatedAttributes.find((a) => a.id === id);
       axios
-        .put(`http://localhost:8000/attributes/${id}`, attr)
+        .put(`http://localhost:8000/attributes/${id}`, attr, { withCredentials: true })
         .then(() => {
           setIsErdDirty(true);
           setIsSqlDirty(true);
@@ -1194,7 +1271,7 @@ export default function Canvas() {
       prev.map((n) => (n.id === node.id ? updatedNode : n))
     );
     axios
-      .put(`http://localhost:8000/relation-nodes/${node.id}`, updatedNode)
+      .put(`http://localhost:8000/relation-nodes/${node.id}`, updatedNode, { withCredentials: true })
       .then(() => setIsErdDirty(true))
       .catch(console.error);
   };
@@ -1217,7 +1294,7 @@ export default function Canvas() {
     const node = updatedNodes.find((n) => n.id === id);
 
     axios
-      .put(`http://localhost:8000/relation-nodes/${id}`, node)
+      .put(`http://localhost:8000/relation-nodes/${id}`, node, { withCredentials: true })
       .then(() => {
         setIsErdDirty(true);
         setIsSqlDirty(true);
@@ -1239,7 +1316,7 @@ export default function Canvas() {
       prev.map((a) => (a.id === attr.id ? updatedAttr : a))
     );
     axios
-      .put(`http://localhost:8000/attributes/${attr.id}`, updatedAttr)
+      .put(`http://localhost:8000/attributes/${attr.id}`, updatedAttr, { withCredentials: true })
       .then(() => {
         setIsErdDirty(true);
         setIsSqlDirty(true);
@@ -1248,6 +1325,7 @@ export default function Canvas() {
   };
 
   const handleEntityClickForRelation = (entityId, e) => {
+    console.log("[Canvas] Entity Clicked:", entityId, "ActiveRelation:", activeRelationId);
     if (e) e.stopPropagation();
     if (!activeRelationId) return;
 
@@ -1298,14 +1376,16 @@ export default function Canvas() {
       }
     }
 
+    console.log("[Canvas] Creating Link:", { relation_id: activeRelationId, entity_id: entityId });
     axios
       .post("http://localhost:8000/relation-links", {
         relation_id: activeRelationId,
         entity_id: entityId,
         link_type: linkType,
         diagram_id: diagramId
-      })
+      }, { withCredentials: true })
       .then((res) => {
+        console.log("[Canvas] Link Created Success:", res.data);
         setRelationLinks((prev) => [...prev, res.data]);
 
         // Update edgeTypes for visual consistency immediately
@@ -1319,7 +1399,7 @@ export default function Canvas() {
         setIsSqlDirty(true);
         setActiveRelationId(null);
       })
-      .catch((err) => console.log(err));
+      .catch((err) => console.log("[Canvas] Link Creation Error:", err));
   };
 
   // ===== ניקוי לוח =====
@@ -1416,7 +1496,7 @@ export default function Canvas() {
       setRelationLinks(prev => prev.map(l => l.id === link.id ? updatedLink : l));
 
       // Send to backend
-      axios.put(`http://localhost:8000/relation-links/${link.id}`, updatedLink)
+      axios.put(`http://localhost:8000/relation-links/${link.id}`, updatedLink, { withCredentials: true })
         .then(() => {
           setIsErdDirty(true);
           setIsSqlDirty(true);
@@ -1959,6 +2039,7 @@ export default function Canvas() {
             entities.map((entity) => (
               <div
                 key={entity.id}
+                data-id={entity.id}
                 onMouseDown={(e) => startDrag(e, entity.id, "entity")}
                 onDoubleClick={(e) => {
                   e.stopPropagation();
@@ -2005,6 +2086,7 @@ export default function Canvas() {
           {relationNodes.map((node) => (
             <div
               key={node.id}
+              data-id={node.id}
               onMouseDown={(e) => startDrag(e, node.id, "relation")}
               onClick={(e) => handleRelationNodeClick(node.id, e)}
               onContextMenu={(e) => handleContextMenu(e, node.id, "relation")}

@@ -15,7 +15,9 @@ export default function Toolbar() {
           key={index}
           draggable
           onDragStart={(e) => {
+            console.log("[Toolbar] DragStart:", symbol);
             e.dataTransfer.setData("symbol", JSON.stringify(symbol));
+            e.dataTransfer.setData("text/plain", JSON.stringify(symbol));
           }}
           style={{
             padding: "10px",
