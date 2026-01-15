@@ -1,6 +1,7 @@
+
 import time
 import os
-import sys
+import math
 from selenium import webdriver
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
@@ -12,10 +13,17 @@ from supabase import create_client, Client
 from selenium.webdriver.common.action_chains import ActionChains
 
 # --- Configuration ---
-load_dotenv(find_dotenv("../backend/.env"))
+env_path = os.path.join(os.getcwd(), 'backend', '.env')
+if not os.path.exists(env_path):
+    env_path = find_dotenv("../backend/.env")
 
-SUPABASE_URL = os.getenv("VITE_SUPABASE_URL")
-SUPABASE_KEY = os.getenv("VITE_SUPABASE_KEY")
+load_dotenv(env_path)
+
+SUPABASE_URL = os.getenv("SUPABASE_URL") or os.getenv("VITE_SUPABASE_URL")
+SUPABASE_KEY = os.getenv("SUPABASE_KEY") or os.getenv("VITE_SUPABASE_KEY")
+
+if not SUPABASE_URL:
+    raise ValueError("Missing SUPABASE_URL")
 
 BASE_URL = "http://localhost:5173"
 EMAIL = "test@gmail.com"
@@ -25,10 +33,6 @@ PROJECT_NAME = "Inheritance_Test"
 supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 
 def ensure_user_exists(driver, wait):
-    """
-    Ensures the user exists in Supabase. 
-    If not, performs a quick registration flow via Selenium.
-    """
     print("--- [SETUP] Checking if user exists... ---")
     res = supabase.table("users").select("id").eq("email", EMAIL).execute()
     if res.data:
@@ -37,25 +41,17 @@ def ensure_user_exists(driver, wait):
 
     print("User MUST exist (Precondition). Registering via Selenium...")
     driver.get(BASE_URL)
-    
     try:
         sign_up_link = wait.until(EC.element_to_be_clickable((By.XPATH, "//a[contains(text(), 'Sign Up')]")))
         sign_up_link.click()
-        
         wait.until(EC.visibility_of_element_located((By.XPATH, "//h2[contains(text(), 'Sign Up')]")))
         
-        email_in = wait.until(EC.visibility_of_element_located((By.CSS_SELECTOR, "input[type='email']")))
-        email_in.clear()
-        email_in.send_keys(EMAIL)
-        
-        pass_in = driver.find_element(By.CSS_SELECTOR, "input[type='password']")
-        pass_in.clear()
-        pass_in.send_keys(PASSWORD)
-        
+        driver.find_element(By.CSS_SELECTOR, "input[type='email']").send_keys(EMAIL)
+        driver.find_element(By.CSS_SELECTOR, "input[type='password']").send_keys(PASSWORD)
         driver.find_element(By.XPATH, "//button[contains(text(), 'Sign Up')]").click()
         
         wait.until(EC.visibility_of_element_located((By.XPATH, "//h2[contains(text(), 'Log In')]")))
-        print("Registration complete. User created.")
+        print("Registration complete.")
     except Exception as e:
         print(f"Failed to ensure user exists: {e}")
         raise e
@@ -63,54 +59,44 @@ def ensure_user_exists(driver, wait):
 def test_inheritance_diagram():
     print("Setting up Chrome Driver...")
     options = webdriver.ChromeOptions()
-    # options.add_argument("--headless")
-    driver = webdriver.Chrome(service=Service(ChromeDriverManager().install()), options=options)
+    try:
+        driver = webdriver.Chrome(service=Service(ChromeDriverManager().install()), options=options)
+    except:
+        driver = webdriver.Chrome(options=options)
+        
     driver.maximize_window()
-    wait = WebDriverWait(driver, 10)
+    wait = WebDriverWait(driver, 15)
     actions = ActionChains(driver)
 
     try:
-        # Precondition check
         ensure_user_exists(driver, wait)
+
+        # Cleanup existing project
+        print("Cleaning up previous project instances...")
+        user_res = supabase.table("users").select("id").eq("email", EMAIL).execute()
+        if user_res.data:
+            uid = user_res.data[0]['id']
+            supabase.table("diagram_metadata").delete().eq("user_id", uid).eq("name", PROJECT_NAME).execute()
 
         # Step 1: Login
         print("\n--- Step 1: Login ---")
-        driver.get(BASE_URL)
+        driver.get(f"{BASE_URL}/login")
         wait.until(EC.visibility_of_element_located((By.XPATH, "//h2[contains(text(), 'Log In')]")))
         
         driver.find_element(By.CSS_SELECTOR, "input[type='email']").send_keys(EMAIL)
         driver.find_element(By.CSS_SELECTOR, "input[type='password']").send_keys(PASSWORD)
         driver.find_element(By.XPATH, "//button[contains(text(), 'Next')]").click()
         
-        # 2FA
-        mock_code_el = wait.until(EC.visibility_of_element_located((By.XPATH, "//div[contains(text(), 'Mock Code:')]")))
-        code = mock_code_el.text.split(":")[1].strip()
+        mock = wait.until(EC.visibility_of_element_located((By.XPATH, "//div[contains(text(), 'Mock Code:')]")))
+        code = mock.text.split(":")[1].strip()
         driver.find_element(By.CSS_SELECTOR, "input[placeholder='123456']").send_keys(code)
         driver.find_element(By.XPATH, "//button[contains(text(), 'Verify')]").click()
         
-        # Verify Dashboard
-        print("Verifying Dashboard Access...")
-        wait.until(EC.url_contains("/"))
         wait.until(EC.visibility_of_element_located((By.XPATH, "//h1[contains(text(), 'ERD Projects')]")))
 
-        # Check for existing project to clean up
-        print("Checking for existing project to clean up...")
-        try:
-            delete_btns = driver.find_elements(By.XPATH, f"//div[contains(text(), '{PROJECT_NAME}')]/..//button[contains(text(), 'Delete')]")
-            for btn in delete_btns:
-                btn.click()
-                time.sleep(0.5)
-                try: 
-                    driver.switch_to.alert.accept()
-                except: pass
-                time.sleep(1)
-            print("Cleanup done.")
-        except:
-            pass
-
         # Step 2: New Project
-        print("\n--- Step 2: Create Project ---")
-        driver.find_element(By.XPATH, "//button[contains(text(), '+ New Project')]").click()
+        print("\n--- Step 2: New Project ---")
+        driver.find_element(By.XPATH, "//button[contains(text(), 'New Project')]").click()
         alert = wait.until(EC.alert_is_present())
         alert.send_keys(PROJECT_NAME)
         alert.accept()
@@ -118,272 +104,307 @@ def test_inheritance_diagram():
         print("Waiting for Canvas...")
         wait.until(EC.visibility_of_element_located((By.XPATH, "//div[contains(text(), 'ERD Canvas')]")))
 
-        # Step 3: Drag Entity (Person)
-        print("\n--- Step 3: Add Person Entity ---")
-        
-        def add_element(name, x, y):
-            type_map = {
-                "Entity": "entity",
-                "Relation": "relation",
-                "Inheritance": "inheritance",
-                "ISA": "inheritance"
-            }
-            node_type = type_map.get(name, "entity")
-            # If name is "ISA", treat as inheritance
-            if name == "ISA": node_type = "inheritance"
-            
-            print(f"Adding element via JS: {node_type} at {x},{y}")
-            driver.execute_script(f"if(window.addNode) window.addNode('{node_type}', {x}, {y}); else console.error('addNode not found');")
+        # Helper: Drag
+        def drag_entity(x_dest, y_dest):
+            source = wait.until(EC.presence_of_element_located((By.XPATH, "//div[contains(text(), 'Entity')]")))
+            actions.drag_and_drop_by_offset(source, x_dest, y_dest).perform()
             time.sleep(1)
 
-        # Step 3: Add Person Entity
-        add_element("Entity", 300, 200)  
+        def safe_rename(element, new_name):
+            actions.context_click(element).perform()
+            time.sleep(1)
+            wait.until(EC.element_to_be_clickable((By.XPATH, "//button[contains(text(), 'שנה שם')]"))).click()
+            wait.until(EC.alert_is_present())
+            driver.switch_to.alert.send_keys(new_name)
+            driver.switch_to.alert.accept()
+            time.sleep(1)
 
-        # Wait for entity to appear on canvas
-        print("Waiting for Entity to appear on canvas...")
-        wait.until(lambda d: len(d.find_elements(By.XPATH, "//div[contains(text(), 'Entity')]")) >= 2)
-
-        # Step 4: Rename to Person & Add ID
-        print("\n--- Step 4: Rename to Person & Add Key ---")
+        # Step 3: Drag two Entities
+        print("\n--- Step 3: Drag Two Entities ---")
+        # Layout: Person Left (300, 200), Student Right (700, 200)
+        drag_entity(300, 200) 
+        drag_entity(700, 200)
+        time.sleep(2)
+        
         ents = driver.find_elements(By.XPATH, "//div[contains(text(), 'Entity')]")
-        person_ent = ents[-1] 
+        canvas_ents = []
+        for e in ents:
+            if "absolute" in e.get_attribute("style"):
+                canvas_ents.append(e)
         
-        # Rename
-        actions.context_click(person_ent).perform()
-        time.sleep(0.5)
-        # Use a more generic xpath for menu items to be safe
-        wait.until(EC.element_to_be_clickable((By.XPATH, "//button[contains(text(), 'שנה שם')]"))).click()
-        wait.until(EC.alert_is_present())
-        alert = driver.switch_to.alert
-        alert.send_keys("Person")
-        alert.accept()
-        time.sleep(1)
+        if len(canvas_ents) < 2:
+             canvas_ents = ents[-2:] 
+             
+        # Sort by X coordinate
+        canvas_ents.sort(key=lambda x: x.location['x'])
+        person_ent = canvas_ents[0]
+        student_ent = canvas_ents[1]
+
+        # Step 4: Rename First to Person, Add ID, Make Key
+        print("\n--- Step 4: Setup Person ---")
+        safe_rename(person_ent, "Person")
         
-        # Add Attribute
         person_ent = driver.find_element(By.XPATH, "//div[text()='Person']")
         actions.context_click(person_ent).perform()
-        time.sleep(0.5)
+        time.sleep(1)
         wait.until(EC.element_to_be_clickable((By.XPATH, "//button[contains(text(), 'הוסף תכונה')]"))).click()
         time.sleep(1)
         
-        # Rename Attribute to ID
         attrs = driver.find_elements(By.XPATH, "//div[contains(text(), 'Attribute')]")
         attr = attrs[-1]
+        
         actions.context_click(attr).perform()
-        # Attribute rename is direct alert
         wait.until(EC.alert_is_present())
-        alert = driver.switch_to.alert
-        alert.send_keys("ID")
-        alert.accept()
+        driver.switch_to.alert.send_keys("ID")
+        driver.switch_to.alert.accept()
         time.sleep(1)
         
-        # Make Key (Double Click)
         attr = driver.find_element(By.XPATH, "//div[text()='ID']")
         actions.double_click(attr).perform()
         time.sleep(1)
 
-        # Step 5: Drag Entity (Student)
-        print("\n--- Step 5: Add Student Entity ---")
-        add_element("Entity", 600, 200) # Student
+        # Step 5: Rename Second to Student
+        print("\n--- Step 5: Setup Student ---")
+        safe_rename(student_ent, "Student")
+
+        # Step 6: Drag Inheritance
+        print("\n--- Step 6: Drag Inheritance ---")
+        inh_sidebar = driver.find_element(By.XPATH, "//div[contains(text(), 'Inheritance') or contains(text(), 'ISA')]")
+        actions.drag_and_drop_by_offset(inh_sidebar, 500, 350).perform()
+        time.sleep(2)
         
-        # Rename to Student
-        ents = driver.find_elements(By.XPATH, "//div[contains(text(), 'Entity')]")
-        student_ent = ents[-1]
+        inh_nodes = driver.find_elements(By.XPATH, "//div[contains(text(), 'Inheritance') or contains(text(), 'ISA')]")
+        inh_node = None
+        for node in inh_nodes:
+             if "absolute" in node.get_attribute("style"):
+                 inh_node = node
+                 break
+        if not inh_node: inh_node = inh_nodes[-1] 
+
+        # Step 7: Connect Inheritance -> Person
+        print("\n--- Step 7: Connect Inheritance -> Person ---")
+        person_node = driver.find_element(By.XPATH, "//div[text()='Person']")
         
-        actions.context_click(student_ent).perform()
-        time.sleep(0.5)
-        wait.until(EC.element_to_be_clickable((By.XPATH, "//button[contains(text(), 'שנה שם')]"))).click()
-        wait.until(EC.alert_is_present())
-        alert = driver.switch_to.alert
-        alert.send_keys("Student")
-        alert.accept()
+        actions.click(inh_node).pause(0.5).click(person_node).perform()
+        print("Waiting 4 seconds for line to render...")
+        time.sleep(4)
+        
+        body = driver.find_element(By.TAG_NAME, 'body')
+        actions.move_to_element_with_offset(body, 10, 10).click().perform()
         time.sleep(1)
 
-        # Step 6: Add Inheritance
-        print("\n--- Step 6: Add Inheritance ---")
-        try:
-             add_element("Inheritance", 450, 300)
-        except:
-             print("Could not find 'Inheritance', trying 'ISA'...")
-             add_element("ISA", 450, 300)
-
-        time.sleep(2)
+        # Step 8: Double Click Line (Make Parent)
+        print("\n--- Step 8: Double Click Line (Make Parent) ---")
+        # Strategy: At this point, only 1 relation line should exist (from Step 7).
+        lines = driver.find_elements(By.TAG_NAME, "line")
+        target_line = None
         
-        # Find connection targets (Scope to Canvas to avoid Sidebar)
-        canvas_container = driver.find_element(By.CLASS_NAME, "canvas-container")
+        # Filter for "thick" lines typically used for relations (stroke-width=2)
+        # Attribute lines are stroke-width=1
+        candidate_lines = []
+        for line in lines:
+            if line.get_attribute("stroke-width") == "2":
+                candidate_lines.append(line)
         
-        # Helper to find inside canvas
-        def find_in_canvas(xpath):
-            return canvas_container.find_element(By.XPATH, xpath)
-
-        # Step 7: Connect Person -> Inheritance
-        print("\n--- Step 7: Connect Person -> Inheritance ---")
-        person_ent = find_in_canvas(".//div[text()='Person']")
+        print(f"Found {len(candidate_lines)} candidate relation lines.")
         
-        # Find Inheritance Node (Triangle + Text)
-        # Use a flexible locator but ensure it's inside canvas
-        inh_node = find_in_canvas(".//div[contains(text(), 'Inheritance') or contains(text(), 'ISA')]")
-        
-        # Helper to execute JS hooks
-        def connect_nodes_js(rel_id, ent_id):
-            print(f"Connecting Rel {rel_id} -> Ent {ent_id} via JS...")
-            driver.execute_script("if(window.activateRelation) window.activateRelation(arguments[0])", rel_id)
-            time.sleep(0.5)
-            driver.execute_script("if(window.connectToEntity) window.connectToEntity(arguments[0])", ent_id)
-            time.sleep(1)
-
-        # Step 7: Connect Person -> Inheritance
-        print("\n--- Step 7: Connect Person -> Inheritance ---")
-        person_ent = find_in_canvas(".//div[text()='Person']")
-        inh_node = find_in_canvas(".//div[contains(text(), 'Inheritance') or contains(text(), 'ISA')]")
-        
-        # Get IDs from data-id attribute (Added in Canvas.jsx for testing)
-        # Note: 'find_in_canvas' returns the inner text div or wrapper?
-        # The data-id is on the wrapper.
-        # If xpath finds inner text div, we need parent?
-        # Canvas render:
-        # <div data-id=...> {content} </div>
-        # find_in_canvas(".//div[text()='Person']") finds the wrapper directly?
-        # Text is direct child: <div>Person</div>
-        # Yes, find_in_canvas finds the wrapper for Person.
-        # For Inheritance: Wrapper -> Inner Div (Triangle) -> Inner Div (Text).
-        # find_in_canvas search for text finds the DEEPEST match?
-        # If text is in inner div, it returns inner div.
-        # We need to traverse up to find element with data-id.
-        
-        def get_data_id(element):
-            # Try element itself
-            did = element.get_attribute("data-id")
-            if did: return did
-            # Try parent
-            try:
-                parent = element.find_element(By.XPATH, "..")
-                did = parent.get_attribute("data-id")
-                if did: return did
-                # Try grandparent
-                grand = parent.find_element(By.XPATH, "..")
-                return grand.get_attribute("data-id")
-            except:
-                return None
-
-        person_id = get_data_id(person_ent)
-        inh_id = get_data_id(inh_node)
-        
-        if not person_id or not inh_id:
-            raise Exception(f"Could not get data-id. Person: {person_id}, Inh: {inh_id}")
+        if len(candidate_lines) == 1:
+            target_line = candidate_lines[0]
+            print("Found exactly one relation line. Selecting it.")
+        elif len(candidate_lines) > 1:
+            print(f"Found multiple lines: {len(candidate_lines)}. Finding closest to Person.")
+            # Use distance logic as backup
+            p_rect = person_node.rect
+            p_center_x = p_rect['x'] + p_rect['width']/2
             
-        connect_nodes_js(inh_id, person_id)
+            # Person is at left (~300). Line should have an endpoint near it.
+            # Pick the line with the smallest Minimum X coordinate (closest to left side)
+            best_line = None
+            min_x_val = 99999
+            
+            for line in candidate_lines:
+                try:
+                    x1 = float(line.get_attribute("x1"))
+                    x2 = float(line.get_attribute("x2"))
+                    min_x = min(x1, x2)
+                    if min_x < min_x_val:
+                        min_x_val = min_x
+                        best_line = line
+                except: pass
+            
+            target_line = best_line
 
-        # Step 8: Connect Inheritance -> Student
-        print("\n--- Step 8: Connect Inheritance -> Student ---")
-        student_ent = find_in_canvas(".//div[text()='Student']")
-        student_id = get_data_id(student_ent)
-        
-        if not student_id:
-             raise Exception(f"Could not get data-id for Student")
-             
-        connect_nodes_js(inh_id, student_id)
+        if not target_line:
+             print("No specific line found, trying ANY line...")
+             lines = driver.find_elements(By.TAG_NAME, "line")
+             if lines: target_line = lines[-1]
+             else: raise Exception("No lines found on canvas!")
 
-        # Step 9: Backend Verification
-        print("\n--- Step 9: Backend Verification ---")
-        user_res = supabase.table("users").select("id").eq("email", EMAIL).execute()
-        user_id = user_res.data[0]['id']
-        diag_res = supabase.table("diagram_metadata").select("id").eq("user_id", user_id).order("created_at", desc=True).limit(1).execute()
+        print("Double-clicking line...")
+        actions.double_click(target_line).perform()
+        time.sleep(3)
+
+        dash = target_line.get_attribute("stroke-dasharray")
+        print(f"Line Dash: {dash}")
+        if not dash or dash == "none":
+             # Try JS
+             driver.execute_script("var evt = new MouseEvent('dblclick', {bubbles: true}); arguments[0].dispatchEvent(evt);", target_line)
+             time.sleep(2)
+             dash = target_line.get_attribute("stroke-dasharray")
+
+        if not dash or dash == "none":
+            raise Exception("Line failed to become dashed.")
+
+        # Step 9: Connect Inheritance -> Student
+        print("\n--- Step 9: Connect Inheritance -> Student ---")
+        student_node = driver.find_element(By.XPATH, "//div[text()='Student']")
+        actions.click(inh_node).pause(0.5).click(student_node).perform()
+        print("Waiting 6 seconds after connection...")
+        time.sleep(6)
+        actions.move_to_element_with_offset(body, 10, 10).click().perform()
+
+        # Step 10
+        print("\n--- Step 10: DB Check Entities ---")
+        user_res = supabase.table("users").select("id").eq("email", EMAIL).single().execute()
+        user_id = user_res.data['id']
+        diag_res = supabase.table("diagram_metadata").select("id").eq("user_id", user_id).eq("name", PROJECT_NAME).order("created_at", desc=True).limit(1).execute()
         diagram_id = diag_res.data[0]['id']
         
-        # Verify Entities
         ent_res = supabase.table("entities").select("*").eq("diagram_id", diagram_id).in_("name", ["Person", "Student"]).execute()
-        assert len(ent_res.data) == 2, "Entities Person and Student not found in DB"
-        
-        # Verify ID Attribute (Image Step 12)
-        person_id = next(e['id'] for e in ent_res.data if e['name'] == 'Person')
-        attr_res = supabase.table("attributes").select("*").eq("entity_id", person_id).eq("name", "ID").execute()
-        assert attr_res.data, "Attribute ID not found on Person"
-        attr_data = attr_res.data[0]
-        assert attr_data['is_key'] == True, "Attribute ID is not a Key"
-        # Optional: Check origin_entity_id is null/None (per image requirement "origin_entity_id contains null")
-        assert attr_data.get('origin_entity_id') is None, "Attribute origin_entity_id should be null"
+        p_data = next(e for e in ent_res.data if e['name'] == 'Person')
+        s_data = next(e for e in ent_res.data if e['name'] == 'Student')
+        assert p_data and s_data
 
-        # Verify Inheritance Relation
-        rel_res = supabase.table("relations").select("*").eq("diagram_id", diagram_id).execute()
-        inh_rels = [r for r in rel_res.data if r['type'] == 'inheritance'] # Check type 'inheritance' specifically
-        
-        assert len(inh_rels) > 0, "Inheritance relation not found in DB"
-        print(f"Inheritance relation found: {inh_rels[0]}")
-        
-        inh_id = inh_rels[0]['id']
-        
-        # Verify Links (Connections)
-        links_res = supabase.table("relation_links").select("*").eq("relation_id", inh_id).execute()
-        # Expect at least 2 links
-        assert len(links_res.data) >= 2, "Inheritance should have at least 2 links (Parent, Child)"
-        
-        # Check connectivity
-        linked_entities = [l['entity_id'] for l in links_res.data]
-        student_id = next(e['id'] for e in ent_res.data if e['name'] == 'Student')
-        
-        assert person_id in linked_entities, "Person not linked to Inheritance"
-        assert student_id in linked_entities, "Student not linked to Inheritance"
-        
-        # Step 10: Logout & Re-Login (Image Step 13-14)
-        print("\n--- Step 10: Logout & Re-Login ---")
-        driver.get(BASE_URL)
+        # Step 11
+        print("\n--- Step 11: DB Check Attributes ---")
+        attr_res = supabase.table("attributes").select("*").eq("entity_id", s_data['id']).eq("name", "ID").execute()
+        assert attr_res.data
+
+        # Step 12
+        print("\n--- Step 12: DB Verify Attribute Data ---")
+        migrated = attr_res.data[0]
+        assert migrated['is_key'] == True
+        assert migrated['x'] == 0
+        assert migrated['y'] == 0
+        assert migrated['origin_entity_id'] == p_data['id']
+
+        # Helper for Visual Check
+        def verify_lines(step_name):
+            print(f"\n--- Visual Check: {step_name} ---")
+            # Find Entities to get exact locations
+            p_node = driver.find_element(By.XPATH, "//div[text()='Person']")
+            s_node = driver.find_element(By.XPATH, "//div[text()='Student']")
+            
+            p_rect = p_node.rect
+            s_rect = s_node.rect
+            
+            p_center = (p_rect['x'] + p_rect['width']/2, p_rect['y'] + p_rect['height']/2)
+            s_center = (s_rect['x'] + s_rect['width']/2, s_rect['y'] + p_rect['height']/2)
+            
+            print(f"DEBUG: Person Center: {p_center}")
+            print(f"DEBUG: Student Center: {s_center}")
+            
+            lines = driver.find_elements(By.TAG_NAME, "line")
+            print(f"DEBUG: Found {len(lines)} lines.")
+            
+            p_dashed = False
+            s_solid = False
+            
+            for i, line in enumerate(lines):
+                try:
+                    # Check styles
+                    d = line.get_attribute("stroke-dasharray")
+                    if not d: d = line.get_dom_attribute("stroke-dasharray")
+                    if not d: d = line.value_of_css_property("stroke-dasharray")
+                    
+                    x1 = float(line.get_attribute("x1"))
+                    y1 = float(line.get_attribute("y1"))
+                    x2 = float(line.get_attribute("x2"))
+                    y2 = float(line.get_attribute("y2"))
+                    
+                    # Distances to Person
+                    d_p = min(
+                        math.hypot(x1-p_center[0], y1-p_center[1]), 
+                        math.hypot(x2-p_center[0], y2-p_center[1])
+                    )
+                    
+                    # Distances to Student
+                    d_s = min(
+                        math.hypot(x1-s_center[0], y1-s_center[1]), 
+                        math.hypot(x2-s_center[0], y2-s_center[1])
+                    )
+                    
+                    print(f"Line {i}: Dist_P={d_p:.1f}, Dist_S={d_s:.1f}, Dash={d}")
+                    
+                    # Threshold for connection (e.g. 150px because line ends at relation node, not entity center)
+                    # Relation is at 500. Person 300. Distance ~200.
+                    # Line endpoints are roughly (500,350) and (350,250).
+                    
+                    if d_p < 200:
+                        if d and d != "none" and d != "0" and d != "px":
+                            p_dashed = True
+                            print("-> Matches Person (Parent) and DASHED [OK]")
+                        else:
+                            print("-> Matches Person (Parent) but SOLID [FAIL]")
+
+                    if d_s < 200:
+                         if not d or d == "none" or d == "0":
+                             s_solid = True
+                             print("-> Matches Student (Child) and SOLID [OK]")
+                         else:
+                             print("-> Matches Student (Child) but DASHED [FAIL]")
+                             
+                except Exception as e:
+                    print(f"Error checking line {i}: {e}")
+            
+            return p_dashed, s_solid
+
+        # Step 12.5: Pre-Logout Visual Check
+        print("\n--- Step 12.5: Pre-Logout Visual Check ---")
+        pd, ss = verify_lines("Pre-Logout")
+        if not pd: print("WARNING: Parent line not dashed BEFORE logout!")
+        if not ss: print("WARNING: Child line not solid BEFORE logout!")
+
+        # Step 13
+        print("\n--- Step 13: Logout ---")
+        driver.back() 
         time.sleep(2)
-        
-        # Check if we are already logged out (Login screen) or on Dashboard
-        try:
-             # Handle any lingering alerts
-             try: driver.switch_to.alert.accept() 
-             except: pass
+        driver.find_element(By.XPATH, "//button[contains(text(), 'Logout')]").click()
+        wait.until(EC.visibility_of_element_located((By.XPATH, "//h2[contains(text(), 'Log In')]")))
 
-             if len(driver.find_elements(By.XPATH, "//h2[contains(text(), 'Log In')]")) > 0:
-                 print("Already on Login screen.")
-             else:
-                 print("On Dashboard (or other). Attempting Logout...")
-                 wait.until(EC.element_to_be_clickable((By.XPATH, "//button[contains(text(), 'Logout')]"))).click()
-                 wait.until(EC.visibility_of_element_located((By.XPATH, "//h2[contains(text(), 'Log In')]")))
-        except Exception as e:
-             print(f"Logout flow exception: {e}")
-             # If we failed to find Logout, maybe check if we are on login?
-             if len(driver.find_elements(By.XPATH, "//h2[contains(text(), 'Log In')]")) == 0:
-                 raise e
-        
+        # Step 14
+        print("\n--- Step 14: Re-Login ---")
         driver.find_element(By.CSS_SELECTOR, "input[type='email']").send_keys(EMAIL)
         driver.find_element(By.CSS_SELECTOR, "input[type='password']").send_keys(PASSWORD)
         driver.find_element(By.XPATH, "//button[contains(text(), 'Next')]").click()
         
-        mock_code_el = wait.until(EC.visibility_of_element_located((By.XPATH, "//div[contains(text(), 'Mock Code:')]")))
-        code = mock_code_el.text.split(":")[1].strip()
+        mock = wait.until(EC.visibility_of_element_located((By.XPATH, "//div[contains(text(), 'Mock Code:')]")))
+        code = mock.text.split(":")[1].strip()
         driver.find_element(By.CSS_SELECTOR, "input[placeholder='123456']").send_keys(code)
         driver.find_element(By.XPATH, "//button[contains(text(), 'Verify')]").click()
-        
-        # Enter Project (Image Step 15)
-        print("\n--- Step 11: Enter Project ---")
-        wait.until(EC.visibility_of_element_located((By.XPATH, "//h1[contains(text(), 'ERD Projects')]")))
-        driver.find_element(By.XPATH, f"//div[text()='{PROJECT_NAME}']").click()
-        wait.until(EC.visibility_of_element_located((By.CLASS_NAME, "canvas-container")))
-        
-        # Visual Check (Image Step 16)
-        print("\n--- Step 12: Visual Check ---")
-        wait.until(EC.presence_of_element_located((By.XPATH, "//div[text()='Person']")))
-        wait.until(EC.presence_of_element_located((By.XPATH, "//div[text()='Student']")))
-        # Inheritance might be checked by text "Inheritance"
-        wait.until(EC.presence_of_element_located((By.XPATH, "//div[contains(text(), 'Inheritance')]")))
-        
-        print("\nTEST PASSED: Inheritance created and verified.")
+
+        # Step 15
+        print("\n--- Step 15: Open Project ---")
+        wait.until(EC.visibility_of_element_located((By.XPATH, "//div[text()='" + PROJECT_NAME + "']"))).click()
+        wait.until(EC.visibility_of_element_located((By.XPATH, "//div[contains(text(), 'ERD Canvas')]")))
+        time.sleep(3)
+
+        # Step 16
+        print("\n--- Step 16: Visual Check ---")
+        dashed, solid = False, False
+        for i in range(5):
+             dashed, solid = verify_lines(f"Post-Login Attempt {i+1}")
+             if dashed and solid: break
+             time.sleep(2)
+            
+        assert dashed, "Visual Check Failed: Parent line (to Person) not dashed."
+        assert solid, "Visual Check Failed: Child line (to Student) not solid."
+
+        print("\nTEST PASSED: Inheritance Diagram Test Complete.")
 
     except Exception as e:
         print(f"\nTEST FAILED: {e}")
-        try:
-            logs = driver.get_log('browser')
-            print("\n--- BROWSER LOGS ---")
-            for log in logs:
-                print(log)
-            print("----------------------\n")
-        except:
-             print("Could not retrieve browser logs.")
-        
-        driver.save_screenshot("test_inheritance_failed.png")
+        driver.save_screenshot("fail_inherit.png")
         raise e
     finally:
         driver.quit()
