@@ -1806,7 +1806,7 @@ export default function Canvas() {
           onClick={handleClear}
           style={{ height: "40px", cursor: "pointer" }}
         >
-          נקה לוח
+          Clear Canvas
         </button>
 
         {/* Center Title */}
@@ -1816,7 +1816,7 @@ export default function Canvas() {
 
         {/* Right Side Buttons */}
         <div style={{ display: "flex", gap: "10px" }}>
-          {!isSplitMode && (
+          {/* {!isSplitMode && (
             <>
               <button
                 onClick={handleConvertToERD}
@@ -1849,7 +1849,7 @@ export default function Canvas() {
                 Convert to SQL
               </button>
             </>
-          )}
+          )} */}
 
           {/* כפתור הוראות / Help Button */}
           <button
@@ -1865,10 +1865,10 @@ export default function Canvas() {
               fontWeight: "bold"
             }}
           >
-            הוראות
+            Instructions
           </button>
 
-          {!isSplitMode && (
+          {/* {!isSplitMode && (
             <button
               onClick={() => setShowDescriptionModal(true)}
               style={{
@@ -1884,7 +1884,7 @@ export default function Canvas() {
             >
               📝 Description
             </button>
-          )}
+          )} */}
 
           {/* Validate Button */}
           <button
@@ -1917,7 +1917,7 @@ export default function Canvas() {
               fontWeight: "bold"
             }}
           >
-            {isSplitMode ? "מסך מלא" : "מסך מפוצל"}
+            {isSplitMode ? "Close Conversions" : "Conversions"}
           </button>
         </div>
       </div>
