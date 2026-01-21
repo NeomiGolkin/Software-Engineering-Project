@@ -1,0 +1,8 @@
+*.png
+*.html
+*.log
+__pycache__/
+node_modules/
+venv/
+.env
+.DS_Store

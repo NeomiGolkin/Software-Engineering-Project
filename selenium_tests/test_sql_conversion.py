@@ -331,7 +331,7 @@ def test_sql_conversion():
         # ----------------------------------------------------------------
         print("\n--- Step 10: Split Screen & Convert ---")
         # Split Screen
-        wait.until(EC.element_to_be_clickable((By.XPATH, "//button[contains(text(), 'מסך מפוצל')]"))).click()
+        wait.until(EC.element_to_be_clickable((By.XPATH, "//button[contains(text(), 'Conversions')]"))).click()
         time.sleep(1)
         
         # Convert Button (Sidebar)
